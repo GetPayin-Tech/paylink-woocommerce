@@ -5,6 +5,17 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A shopper who changes their details before paying can still pay.** The
+  Idempotency-Key sent on checkout creation now ends with a short hash of the fields
+  sent, so a checkout with changed details (a corrected email or address, or a changed
+  plugin setting) gets its own key, while a true retry of the same checkout still
+  reuses the first invoice. GetPayIn refuses a key that is reused with a different
+  request.
+
 ## [1.2.0]
 
 ### Fixed
