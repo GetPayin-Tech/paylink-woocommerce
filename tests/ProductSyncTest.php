@@ -500,4 +500,16 @@ class ProductSyncTest extends GatewayTestCase {
 
         $this->assertSame(array('GET /api/v2/integration/products/prod_a'), $this->calls());
     }
+
+    /**
+     * A name cut to the limit is trimmed again, so it does not end in a space the server drops.
+     */
+    public function test_a_cut_name_does_not_end_in_a_space() {
+        $product = new WC_Product(15, str_repeat('a', 189) . ' b');
+        $item    = new WC_Order_Item_Product($product, 1, '10.00');
+        $gateway = $this->product_gateway();
+        $name    = $this->call($this->call($gateway, 'products', array()), 'name', array($product, $item));
+
+        $this->assertSame(str_repeat('a', 189), $name);
+    }
 }

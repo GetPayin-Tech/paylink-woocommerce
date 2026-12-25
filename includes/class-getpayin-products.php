@@ -239,7 +239,9 @@ class Paylink_Products {
             $name = 'Product ' . $product->get_id();
         }
 
-        return function_exists('mb_substr') ? mb_substr($name, 0, self::NAME_MAX) : substr($name, 0, self::NAME_MAX);
+        $name = function_exists('mb_substr') ? mb_substr($name, 0, self::NAME_MAX) : substr($name, 0, self::NAME_MAX);
+
+        return Paylink_Signature::trim($name);
     }
 
     /**
