@@ -59,18 +59,6 @@ class Paylink_Api {
     const OPERATION_REFUND         = 'integration.refund';
 
     /**
-     * Saved card (token) endpoints, with the route name each one signs.
-     */
-    const TOKEN_SETUP_ENDPOINT      = '/api/v2/integration/tokens/authentication/setup';
-    const OPERATION_TOKEN_SETUP     = 'integration.v2.tokens.authentication.setup';
-    const TOKEN_CHARGE_ENDPOINT     = '/api/v2/integration/tokens/charge';
-    const OPERATION_TOKEN_CHARGE    = 'integration.v2.tokens.charge';
-    const TOKEN_COMPLETE_ENDPOINT   = '/api/v2/integration/tokens/authentication/complete';
-    const OPERATION_TOKEN_COMPLETE  = 'integration.v2.tokens.authentication.complete';
-    const TOKEN_REVOKE_ENDPOINT     = '/api/v2/integration/tokens/revoke';
-    const OPERATION_TOKEN_REVOKE    = 'integration.v2.tokens.revoke';
-
-    /**
      * Customer endpoints (version 2 signature only), with the operation name each one signs.
      */
     const CUSTOMERS_ENDPOINT         = '/api/v2/integration/customers';
@@ -306,107 +294,6 @@ class Paylink_Api {
         ));
 
         return $this->normalize_json_response($response, $operation);
-    }
-
-    /**
-     * Start 3-D Secure for a saved card (`tokens/authentication/setup`). Nothing is charged. The
-     * answer carries the `reference_id` that ties the charge to the device profiling.
-     *
-     * @param string $card_token The saved card's token.
-     * @param string $reference  The store's own reference for the attempt, for the gateway's records.
-     * @return array { @type bool $ok, @type array $data (card_token, reference_id, access_token, device_data_collection_url), @type string $error }
-     */
-    public function token_authentication_setup($card_token, $reference) {
-        return $this->post_signed(
-            self::TOKEN_SETUP_ENDPOINT,
-            self::OPERATION_TOKEN_SETUP,
-            array('card_token' => (string) $card_token, 'reference' => (string) $reference)
-        );
-    }
-
-    /**
-     * Create a product (`products.store`). The price is an integer in minor units and `images`
-     * is a list of up to eight https URLs. The Idempotency-Key makes a repeat of the same
-     * request return the first product.
-     *
-     * @param array  $fields          Product fields: name, price, currency, images, external_reference.
-     * @param string $idempotency_key Idempotency-Key header value, at most 64 characters.
-     * @return array { @type bool $ok, @type array $data (the product), @type string $error, @type array $errors }
-     */
-    public function create_product(array $fields, $idempotency_key) {
-        return $this->request_v2(
-            'POST',
-            self::PRODUCTS_ENDPOINT,
-            self::OPERATION_PRODUCTS_STORE,
-            $fields,
-            array(),
-            array('Idempotency-Key' => (string) $idempotency_key),
-            array('price')
-        );
-    }
-
-    /**
-     * Create a customer (`customers.store`). The Idempotency-Key makes a repeat of the same
-     * request return the first customer.
-     *
-     * @param array  $fields          Customer fields: first_name, last_name, email, phone, external_reference.
-     * @param string $idempotency_key Idempotency-Key header value, at most 64 characters.
-     * @return array { @type bool $ok, @type array $data (the customer), @type string $error, @type array $errors }
-     */
-    public function create_customer(array $fields, $idempotency_key) {
-        return $this->request_v2(
-            'POST',
-            self::CUSTOMERS_ENDPOINT,
-            self::OPERATION_CUSTOMERS_STORE,
-            $fields,
-            array(),
-            array('Idempotency-Key' => (string) $idempotency_key)
-        );
-    }
-
-    /**
-     * Send a charge made by prepare_token_charge(), byte for byte as it was made.
-     *
-     * @param array $request Request from prepare_token_charge().
-     * @return array Same result as token_charge().
-     */
-    public function send_token_charge(array $request) {
-        return $this->send_signed(self::TOKEN_CHARGE_ENDPOINT, self::OPERATION_TOKEN_CHARGE, $request);
-    }
-
-    /**
-     * Finish a charge the issuer paused to challenge (`tokens/authentication/complete`), once
-     * the shopper has confirmed.
-     *
-     * @param string $card_token                    The saved card's token.
-     * @param string $invoice_id                    The invoice the charge answered with.
-     * @param string $authentication_transaction_id The transaction id the charge answered with.
-     * @return array { @type bool $ok, @type array $data (invoice_id, paid_status, ...), @type string $error }
-     */
-    public function token_authentication_complete($card_token, $invoice_id, $authentication_transaction_id) {
-        return $this->post_signed(
-            self::TOKEN_COMPLETE_ENDPOINT,
-            self::OPERATION_TOKEN_COMPLETE,
-            array(
-                'card_token'                    => (string) $card_token,
-                'invoice_id'                    => (string) $invoice_id,
-                'authentication_transaction_id' => (string) $authentication_transaction_id,
-            )
-        );
-    }
-
-    /**
-     * Revoke a saved card (`tokens/revoke`), so it can no longer be charged.
-     *
-     * @param string $card_token The saved card's token.
-     * @return array { @type bool $ok, @type string $error }
-     */
-    public function revoke_token($card_token) {
-        return $this->post_signed(
-            self::TOKEN_REVOKE_ENDPOINT,
-            self::OPERATION_TOKEN_REVOKE,
-            array('card_token' => (string) $card_token)
-        );
     }
 
     /**
@@ -817,7 +704,7 @@ class Paylink_Api {
     }
 
     /**
-     * The machine-readable `code` of an error answer (for example `tokenize_disabled`), or an
+     * The machine-readable `code` of an error answer, or an
      * empty string.
      *
      * @param array|null $decoded Parsed JSON, if any.
@@ -989,8 +876,7 @@ class Paylink_Api {
     }
 
     /**
-     * Mask the value of a `state` query parameter inside a URL, as the return link of a saved
-     * card charge carries one.
+     * Mask the value of a `state` query parameter inside a URL, as a return link carries one.
      *
      * @param string $value Text that may hold a URL.
      * @return string

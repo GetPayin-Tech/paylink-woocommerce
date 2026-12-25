@@ -35,11 +35,8 @@ function paylink_test_reset() {
         'post_meta' => array(),
         'products'  => array(),
         'attachments' => array(),
-        'tokens'    => array(),
-        'cron'      => array(),
         'transients' => array(),
         'options'   => array(),
-        'user'      => 0,
     );
 }
 
@@ -98,22 +95,6 @@ function apply_filters($tag, $value) {
     }
 
     return $value;
-}
-
-function wp_next_scheduled($hook, $args = array()) {
-    foreach ($GLOBALS['paylink_test']['cron'] as $event) {
-        if ($event['hook'] === $hook && $event['args'] === $args) {
-            return $event['time'];
-        }
-    }
-
-    return false;
-}
-
-function wp_schedule_single_event($time, $hook, $args = array()) {
-    $GLOBALS['paylink_test']['cron'][] = array('time' => $time, 'hook' => $hook, 'args' => $args);
-
-    return true;
 }
 
 function do_action($tag) {
@@ -475,64 +456,6 @@ class WC_Order_Item_Product {
 
     public function get_name() {
         return $this->name;
-    }
-}
-
-function is_user_logged_in() {
-    return !empty($GLOBALS['paylink_test']['user']);
-}
-
-function get_current_user_id() {
-    return isset($GLOBALS['paylink_test']['user']) ? (int) $GLOBALS['paylink_test']['user'] : 0;
-}
-
-/**
- * Fake saved payment token.
- */
-class WC_Payment_Token_CC {
-    public $data  = array();
-    public $saved = false;
-
-    public function __call($name, $args) {
-        if (strpos($name, 'set_') === 0) {
-            $this->data[substr($name, 4)] = $args[0];
-
-            return null;
-        }
-
-        if (strpos($name, 'get_') === 0) {
-            return isset($this->data[substr($name, 4)]) ? $this->data[substr($name, 4)] : '';
-        }
-
-        return null;
-    }
-
-    public function save() {
-        $this->saved = true;
-        $GLOBALS['paylink_test']['tokens'][] = $this;
-
-        return 1;
-    }
-}
-
-/**
- * Fake token registry.
- */
-class WC_Payment_Tokens {
-    public static function get($token_id) {
-        foreach ($GLOBALS['paylink_test']['tokens'] as $token) {
-            if ((int) $token->get_id() === (int) $token_id) {
-                return $token;
-            }
-        }
-
-        return null;
-    }
-
-    public static function get_customer_tokens($user_id, $gateway_id = '') {
-        return array_values(array_filter($GLOBALS['paylink_test']['tokens'], static function ($token) use ($user_id, $gateway_id) {
-            return (int) $token->get_user_id() === (int) $user_id && ($gateway_id === '' || $token->get_gateway_id() === $gateway_id);
-        }));
     }
 }
 

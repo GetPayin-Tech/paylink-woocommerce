@@ -86,25 +86,11 @@ final class WC_Paylink_Blocks_Support extends AbstractPaymentMethodType {
     public function get_supported_features() {
         $features = array('products');
 
-        if ($this->saved_cards_enabled()) {
-            $features[] = 'tokenization';
-        }
-
         if (class_exists('Paylink_Subscriptions') && Paylink_Subscriptions::is_available()) {
             $features = array_merge($features, Paylink_Subscriptions::gateway_supports());
         }
 
         return $features;
-    }
-
-    /**
-     * Whether shoppers may save a card: the setting is on and the payment action is Capture,
-     * as for the classic checkout.
-     *
-     * @return bool
-     */
-    private function saved_cards_enabled() {
-        return 'yes' === $this->get_setting('saved_cards') && 'authorize' !== $this->get_setting('payment_mode');
     }
 
     /**
@@ -120,14 +106,12 @@ final class WC_Paylink_Blocks_Support extends AbstractPaymentMethodType {
             && !WC_Gateway_Paylink::cart_has_subscription();
 
         return array(
-            'title'        => $this->get_setting('title', __('Credit card or wallet', 'paylink-woocommerce')),
-            'description'  => $this->get_setting('description', __('Pay securely using your card or wallet via GetPayIn.', 'paylink-woocommerce')),
-            'notice'       => WC_Gateway_Paylink::checkout_notice($embedded),
-            'icons'        => WC_Gateway_Paylink::payment_logos(),
-            'testmode'     => $this->get_setting('testmode') === 'yes',
-            'supports'     => $this->get_supported_features(),
-            'savedCards'   => $this->saved_cards_enabled(),
-            'saveCardText' => WC_Gateway_Paylink::save_card_consent_text(),
+            'title'       => $this->get_setting('title', __('Credit card or wallet', 'paylink-woocommerce')),
+            'description' => $this->get_setting('description', __('Pay securely using your card or wallet via GetPayIn.', 'paylink-woocommerce')),
+            'notice'      => WC_Gateway_Paylink::checkout_notice($embedded),
+            'icons'       => WC_Gateway_Paylink::payment_logos(),
+            'testmode'    => $this->get_setting('testmode') === 'yes',
+            'supports'    => $this->get_supported_features(),
         );
     }
 }

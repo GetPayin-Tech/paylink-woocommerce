@@ -68,37 +68,6 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   only when the lines add up to the order total exactly; shipping, fees, coupons, tax or
   any sync failure send the order as a single amount, as before.
 
-- **Saved cards (off by default).** Logged-in shoppers can save the card they pay with
-  and pay with it later. The card is kept as a WooCommerce payment token only from the
-  signed `card_token.created` webhook. Paying with a saved card prepares 3-D Secure,
-  charges with an Idempotency-Key (made of the order, the card, the amount and an
-  attempt number, so a declined card can be tried again under a new key). When the answer
-  to a charge is lost, paying again sends the same request again, with the same key, and
-  GetPayIn answers with the result of the first charge or, when the first request never
-  arrived, charges for the first time. A few minutes after a lost answer the plugin also
-  sends the request again in the background (WP-Cron, a few times with growing waits): a
-  paid answer completes the order, a decline lets the shopper try again, and when GetPayIn
-  still has not answered a note is left on the order. A timeout, a conflict or a rate limit
-  is never treated as a decline, and neither is a repeat refused before GetPayIn looks at
-  the key (a 422 with `errors`, a 401, 403 or 404): only a 422 without `errors`, a bank
-  decline, closes the attempt. The order stays Pending while the attempt is open. The
-  shopper reads that the payment is being confirmed and may try again with the same card;
-  when a repeat is answered "already submitted" the shopper is told the earlier payment is
-  still being confirmed, and is not sent to another payment method. The background send can
-  be the first charge: with no shopper present, it can run up to about 2.5 hours after
-  checkout while WP-Cron runs on time, and later on a quiet store, where WP-Cron runs only
-  when a page is visited. It never runs for an order that is no longer
-  waiting for payment (cancelled, for example) or after another payment method was opened
-  on the order, and leaves a note instead. When the bank asks for a security check it
-  cannot be done in the background: the attempt is closed with a note, and the shopper
-  must pay again. When the shopper starts paying a newer order by any method, the background
-  send on their other open orders is stopped and each gets a note. The plugin sends the shopper to the bank's
-  confirmation page when it is asked for, and finishes the charge on return; a second
-  return that arrives while one is finishing it is sent on without finishing it again.
-  Deleting a saved card in My account revokes it at GetPayIn. Needs the Capture payment action, and the webhook URL
-  registered in the GetPayIn dashboard: the result of a saved-card charge is sent only
-  there, even when Callback URLs is on.
-
 ### Fixed
 
 - **A customer update GetPayIn refuses leaves the order unlinked from that customer.**
@@ -165,9 +134,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   Idempotency-Key sent on checkout creation now ends with a short hash of the fields
   sent, so a checkout with changed details (a corrected email or address, or a changed
   plugin setting) gets its own key, while a true retry of the same checkout still
-  reuses the first invoice. Depending on the integration, GetPayIn either refuses a
-  key reused with a different request or returns the first invoice again, so a
-  changed checkout needs its own key.
+  reuses the first invoice. GetPayIn refuses a key that is reused with a different
+  request.
 - **A payment on an earlier GetPayIn invoice of the same order is still matched to
   the order.** When an order's details change and it gets a new invoice, the plugin
   keeps the earlier invoice ids too, so a shopper who pays in a checkout page that

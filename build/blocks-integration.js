@@ -29,8 +29,6 @@
     var description = decodeEntities(settings.description || '');
     var notice = decodeEntities(settings.notice || '');
     var icons = Array.isArray(settings.icons) ? settings.icons : [];
-    var savedCards = !!settings.savedCards;
-    var saveCardText = decodeEntities(settings.saveCardText || '');
 
     function logoStrip() {
         if (!icons.length) {
@@ -70,8 +68,7 @@
             'div',
             { className: 'getpayin-payment-content' },
             description ? el('p', { className: 'getpayin-blocks-description' }, description) : null,
-            notice ? el('p', { className: 'getpayin-blocks-notice' }, notice) : null,
-            savedCards && saveCardText ? el('p', { className: 'getpayin-blocks-save-card' }, saveCardText) : null
+            notice ? el('p', { className: 'getpayin-blocks-notice' }, notice) : null
         );
     }
 
@@ -86,9 +83,7 @@
         },
         ariaLabel: title,
         supports: {
-            features: settings.supports || ['products'],
-            showSavedCards: savedCards,
-            showSaveOption: savedCards
+            features: settings.supports || ['products']
         }
     });
 })();

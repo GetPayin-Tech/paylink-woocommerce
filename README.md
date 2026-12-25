@@ -65,9 +65,8 @@ All options live on the gateway settings screen.
 | **Installments** | Offer a fixed number of installments (2–24) on the hosted checkout. Requires installments enabled on your account. |
 | **Embedded checkout** | Off by default. When on, the hosted checkout is embedded in an iframe on the order-pay page instead of redirecting, so shoppers stay on your store. One-off payments only — subscriptions always redirect. Requires the integration **Origin** to exactly match your store URL. |
 | **Callback URLs** | On by default. Over HTTPS, the plugin sends its own return and webhook URLs with every request, so you don't register them in the dashboard. They must resolve to your integration's registered domain. Turn off to use dashboard-configured URLs instead. |
-| **Customers: Link orders to GetPayIn customers** | Off by default. See [Customers, products and saved cards](#customers-products-and-saved-cards). |
-| **Products: Send order lines as GetPayIn products** | Off by default. See [Customers, products and saved cards](#customers-products-and-saved-cards). |
-| **Saved cards: Let shoppers save a card** | Off by default. Works with the `Capture` payment action. See [Customers, products and saved cards](#customers-products-and-saved-cards). |
+| **Customers: Link orders to GetPayIn customers** | Off by default. See [Customers and products](#customers-and-products). |
+| **Products: Send order lines as GetPayIn products** | Off by default. See [Customers and products](#customers-and-products). |
 | **Test Mode** | Route to test credentials and surface the sandbox card reference. |
 | **Debug Log** | Log requests/responses to **WooCommerce → Status → Logs** (source `paylink`), with tokens and signatures redacted. |
 
@@ -213,7 +212,7 @@ matches your store domain; otherwise fix the dashboard URLs.
 match the integration's Origin/URL host. Align the Origin, or turn off **Callback
 URLs** and register the URLs in the dashboard.
 
-## Customers, products and saved cards
+## Customers and products
 
 Each of these is a separate option, off by default. A store that does not turn them on
 sends exactly what it sent before.
@@ -251,45 +250,6 @@ not have exactly two decimals. The price GetPayIn holds for each product is
 checked and put back to the order's price when it was changed in
 the GetPayIn dashboard (a product is fetched again at most every five minutes); when it cannot be checked or put back, the order is sent as a
 single amount.
-
-### Let shoppers save a card
-
-With this on (and the **Capture** payment action), a logged-in shopper sees their saved
-cards and a **Save card** box at checkout. The card is entered on the GetPayIn checkout
-and kept by GetPayIn: no card number ever reaches your store. The plugin stores only a
-WooCommerce payment token (brand, last four digits and expiry) after GetPayIn confirms
-the card with a signed `card_token.created` webhook, so the webhook URL must be
-reachable. The token on the browser return link is not signed and is never used.
-
-Paying with a saved card asks GetPayIn to prepare 3-D Secure and then charges the card.
-When the bank wants the shopper to confirm, the shopper is taken to the bank's page and
-back to your store, and the payment is finished then. The order is paid only on
-GetPayIn's answer or a verified webhook. A charge GetPayIn does not answer is not
-treated as a decline: the order stays Pending, the shopper reads that the payment is being
-confirmed and may try again with the same card, and the plugin also sends the same request again in the background a few minutes
-later (WP-Cron, up to five times, with growing waits). Every send carries the same
-Idempotency-Key, so GetPayIn answers with the result of the first charge instead of
-charging again. The background send can be the first charge: with no shopper present, it
-can run up to about 2.5 hours after checkout while WP-Cron runs on time, and later on a
-quiet store, where WP-Cron runs only when a page is visited. It never runs for an order that is no
-longer waiting for payment (a cancelled order, for example) or after another payment
-method was opened on the order: a note on the order asks you to check GetPayIn instead.
-Paying a newer order (after a cart change, for example) by any method stops it on the customer's other open orders, with a note on each.
-If the bank asks for a security check during a background send, the attempt is closed
-with a note and the shopper must pay again. A repeat refused before GetPayIn looks at the
-key (a 422 with a list of errors, a 401, 403 or 404) leaves the attempt open; only a bank
-decline closes it. When a repeat is answered "already submitted", the shopper is told the
-earlier payment is still being confirmed, and is not sent to another payment method while
-the attempt is open. If it still has not answered, the order stays Pending and a note is left
-on the order: check it in GetPayIn before taking another payment. Deleting a saved card in **My account** revokes it at GetPayIn.
-
-The result of a saved-card charge is sent only to the webhook URL registered in the
-GetPayIn dashboard, never to the per-request webhook URL. Register
-`https://yourdomain.com/?wc-api=paylink_webhook` there even when **Callback URLs** is on,
-or a charge whose answer is lost is never confirmed on the order.
-
-Saved cards need card saving to be enabled on your GetPayIn account. Without it GetPayIn
-refuses the request and the plugin sends the checkout again without saving the card.
 
 ## Refunds
 
