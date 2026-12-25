@@ -71,8 +71,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   order: it is held while the plan
   is active or suspended and completes when the plan is paid in full.
 - **An authorized payment keeps its order on hold.** The `invoice.authorized` webhook
-  reports the invoice as unpaid, and the order used to drop back to pending. It now
-  stays on hold, and an authorization that is reversed cancels the order.
+  reports the invoice as unpaid; the order stays on hold, and an authorization that is
+  reversed cancels the order.
+- **A late authorization leaves a cancelled order cancelled.** A repeated or delayed
+  `invoice.authorized` for an invoice that was released or reversed, or for a cancelled
+  order, is ignored. For a cancelled order whose invoice was not released, an order note
+  says the funds may still be held.
 - **A payment GetPayIn is still confirming is no longer reported as failed.** When the
   bank's answer is lost, GetPayIn holds the payment and sends the shopper back with an
   unpaid result, the same as a decline. The plugin now asks GetPayIn for the invoice

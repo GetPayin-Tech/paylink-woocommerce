@@ -26,6 +26,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const META_MANDATE_STATUS   = '_paylink_mandate_status';
     const META_EXTERNAL_REF     = '_paylink_external_reference';
     const META_AUTHORIZED       = '_paylink_authorized_invoice';
+    const META_RELEASED         = '_paylink_released_invoices';
     const META_OWN_REFUNDS      = '_paylink_own_refunds';
     const META_PENDING_REFUNDS  = '_paylink_pending_refunds';
     const META_REFUND_EVENTS    = '_paylink_refund_events';
@@ -2388,6 +2389,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         }
 
         $order->delete_meta_data(self::META_AUTHORIZED);
+        $this->add_meta_value($order, self::META_RELEASED, $invoice_id);
         $order->save();
         $order->add_order_note(sprintf(
             /* translators: %s: GetPayIn invoice ID */
@@ -3024,6 +3026,10 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 return 'pending';
 
             case 'authorized':
+                if (!$order->is_paid() && $this->authorization_is_stale($order, (string) $invoice_id)) {
+                    return 'failed';
+                }
+
                 if (!$order->is_paid()) {
                     $order->update_meta_data(self::META_AUTHORIZED, (string) $invoice_id);
                     $order->update_status('on-hold', sprintf(
@@ -3051,6 +3057,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             case 'reversed':
                 if (!$order->is_paid()) {
                     $order->delete_meta_data(self::META_AUTHORIZED);
+                    $this->add_meta_value($order, self::META_RELEASED, (string) $invoice_id);
                     $order->update_status('cancelled', sprintf(
                         /* translators: %s: notification context */
                         __('Authorization voided/reversed via GetPayIn (%s).', 'paylink-woocommerce'),
@@ -3264,6 +3271,36 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         }
 
         return $status;
+    }
+
+    /**
+     * Whether an `authorized` notification must be ignored: its invoice was released or reversed
+     * (the notification is a late or repeated one), or the order is cancelled. Acting on it would
+     * put the order back on hold. For a cancelled order whose invoice was never released, a note
+     * tells the merchant that the funds may still be held.
+     *
+     * @param WC_Order $order      Order instance.
+     * @param string   $invoice_id The invoice that reports the authorization.
+     * @return bool
+     */
+    private function authorization_is_stale($order, $invoice_id) {
+        $released = in_array($invoice_id, $this->meta_values($order, self::META_RELEASED), true);
+
+        if (!$released && !$order->has_status('cancelled')) {
+            return false;
+        }
+
+        $this->log(sprintf('Ignored authorized status for invoice %s: order #%d is cancelled or the invoice was released.', $invoice_id, $order->get_id()), 'warning');
+
+        if (!$released) {
+            $order->add_order_note(sprintf(
+                /* translators: %s: GetPayIn invoice ID */
+                __('GetPayIn reports an authorization (invoice %s) on a cancelled order. The funds may still be held: release them in GetPayIn if needed.', 'paylink-woocommerce'),
+                $invoice_id
+            ));
+        }
+
+        return true;
     }
 
     /**
