@@ -424,8 +424,9 @@ trait Paylink_Saved_Cards {
      * arrived). An order that is no longer waiting for payment (cancelled, refunded) is not
      * sent, and a note asks the merchant to check GetPayIn. A paid answer completes the order; a
      * decline closes the attempt; an answer that says nothing schedules another try later, up to CARD_RESEND_MAX tries, and then leaves a
-     * note for the merchant. A charge that needs the shopper's bank is left open: the shopper
-     * is taken to the bank when they pay again.
+     * note for the merchant. A charge that needs the shopper's bank cannot be finished without
+     * the shopper: the attempt is closed and a note says the shopper must pay again, which
+     * starts a new charge under a new key.
      *
      * @param int $order_id Order id.
      * @return void
@@ -459,7 +460,9 @@ trait Paylink_Saved_Cards {
         }
 
         if (!empty($result['ok']) && $status === 202) {
-            $order->add_order_note(__('The saved card charge needs the shopper to confirm with the bank. Ask the shopper to pay again.', 'paylink-woocommerce'));
+            $this->log(sprintf('Saved card charge for order #%d needs the bank\'s confirmation in the background, so the attempt is closed.', $order->get_id()), 'warning');
+            $this->close_card_attempt($order);
+            $order->add_order_note(__('The bank asked for a security check on the saved card charge, which cannot be done without the shopper. The shopper must pay again.', 'paylink-woocommerce'));
             $order->save();
 
             return;

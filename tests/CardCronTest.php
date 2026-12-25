@@ -171,4 +171,29 @@ class CardCronTest extends GatewayTestCase {
         $this->assertSame('', (string) $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
         $this->assertSame('2', (string) $order->get_meta(WC_Gateway_Paylink::META_CARD_ATTEMPT));
     }
+
+    /**
+     * The background resend is answered 202 (the bank wants the shopper): the attempt is closed
+     * with a note, and the shopper's next try is a new charge under a new key that is not
+     * blocked.
+     */
+    public function test_cron_202_closes_the_attempt_so_the_card_is_not_blocked() {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+        $this->queue(202, array('success' => false, 'status' => 'requires_authentication', 'data' => array('invoice_id' => 321, 'card_token' => 'tok_abc', 'step_up_url' => 'https://bank.example.test/step', 'access_token' => 'jwt-1', 'authentication_transaction_id' => 'txn-5')));
+        $gateway->run_card_resend(7);
+
+        $this->assertSame('', (string) $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
+        $this->assertSame('2', (string) $order->get_meta(WC_Gateway_Paylink::META_CARD_ATTEMPT));
+        $this->assertTrue($order->has_note('security check'));
+
+        $this->queue(200, array('data' => array('reference_id' => 'ref-2')));
+        $this->queue(201, array('data' => array('invoice_id' => 902, 'paid_status' => 'PAID')));
+        $result  = $gateway->process_payment(7);
+        $charges = $this->charges();
+
+        $this->assertSame('success', $result['result']);
+        $this->assertCount(3, $charges);
+        $this->assertNotSame($charges[0]['args']['headers']['Idempotency-Key'], $charges[2]['args']['headers']['Idempotency-Key']);
+    }
 }
