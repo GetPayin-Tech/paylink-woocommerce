@@ -170,6 +170,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         add_action('woocommerce_api_paylink_webhook', array($this, 'handle_webhook'));
         add_action('woocommerce_api_paylink_return', array($this, 'handle_payment_return'));
         add_action('woocommerce_api_paylink_health', array($this, 'handle_health_check'));
+        add_action('admin_notices', array($this, 'maybe_show_webhook_url_notice'));
         add_action('woocommerce_order_status_changed', array($this, 'handle_status_change'), 10, 4);
         add_action('wp_enqueue_scripts', array($this, 'payment_scripts'));
         add_action('woocommerce_admin_order_data_after_billing_address', array($this, 'render_admin_order_meta'));
@@ -2156,6 +2157,60 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
         status_header(200);
         exit;
+    }
+
+    /**
+     * Problems with the webhook URL this store sends (or would have to register) to GetPayIn.
+     * GetPayIn delivers a webhook only to a public https URL and does not follow a redirect,
+     * so a URL that is not https, or whose host or scheme the site redirects to another, never
+     * arrives and the orders are not updated by webhook.
+     *
+     * @return string[] Messages for the merchant; empty when the URL looks deliverable.
+     */
+    public function webhook_url_warnings() {
+        $warnings = array();
+        $webhook  = home_url('/?wc-api=' . self::WEBHOOK_ROUTE);
+        $home     = wp_parse_url(home_url('/'));
+        $site     = wp_parse_url(site_url('/'));
+
+        if (strtolower((string) wp_parse_url($webhook, PHP_URL_SCHEME)) !== 'https') {
+            $warnings[] = sprintf(
+                /* translators: %s: webhook URL */
+                __('Your webhook URL (%s) is not https. GetPayIn only delivers webhooks to public https addresses, so payment confirmations will not reach this store. Serve the site over https and set both WordPress Address and Site Address to https.', 'paylink-woocommerce'),
+                $webhook
+            );
+        }
+
+        if (
+            isset($home['scheme'], $home['host'], $site['scheme'], $site['host'])
+            && (strtolower($home['scheme']) !== strtolower($site['scheme']) || strtolower($home['host']) !== strtolower($site['host']))
+        ) {
+            $warnings[] = sprintf(
+                /* translators: 1: Site Address, 2: WordPress Address */
+                __('Your Site Address (%1$s) and WordPress Address (%2$s) differ in scheme or host, so a request to the webhook URL is likely to be redirected. GetPayIn does not follow redirects, so the webhook would not be delivered. Make them the same.', 'paylink-woocommerce'),
+                home_url('/'),
+                site_url('/')
+            );
+        }
+
+        return $warnings;
+    }
+
+    /**
+     * Show the webhook URL warnings on this gateway's settings screen.
+     *
+     * @return void
+     */
+    public function maybe_show_webhook_url_notice() {
+        $section = isset($_GET['section']) ? sanitize_text_field(wp_unslash($_GET['section'])) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+
+        if ($section !== $this->id || !current_user_can('manage_woocommerce')) {
+            return;
+        }
+
+        foreach ($this->webhook_url_warnings() as $warning) {
+            printf('<div class="notice notice-warning"><p>%s</p></div>', esc_html($warning));
+        }
     }
 
     /**

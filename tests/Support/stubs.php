@@ -109,7 +109,15 @@ function wc_get_cart_url() {
 }
 
 function home_url($path = '') {
-    return 'https://shop.test' . $path;
+    $base = isset($GLOBALS['paylink_test']['home']) ? $GLOBALS['paylink_test']['home'] : 'https://shop.test';
+
+    return $base . $path;
+}
+
+function site_url($path = '') {
+    $base = isset($GLOBALS['paylink_test']['site']) ? $GLOBALS['paylink_test']['site'] : 'https://shop.test';
+
+    return $base . $path;
 }
 
 function wp_parse_url($url, $component = -1) {
@@ -118,6 +126,14 @@ function wp_parse_url($url, $component = -1) {
 
 function wp_json_encode($data) {
     return json_encode($data);
+}
+
+function sanitize_text_field($v) {
+    return trim(strip_tags((string) $v));
+}
+
+function current_user_can($c) {
+    return true;
 }
 
 function wp_unslash($value) {

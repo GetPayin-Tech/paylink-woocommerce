@@ -35,6 +35,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   refund-by-email instructions are gone. A refund made in the GetPayIn dashboard is
   recorded on the order too, and a refund the plugin made itself is not recorded twice.
 
+- **A warning when webhooks cannot arrive.** GetPayIn delivers webhooks only to a public
+  https address and does not follow redirects. The settings screen now warns when the
+  store's webhook URL is not https, or when the Site Address and WordPress Address
+  differ in scheme or host, which usually means a redirect.
+
 ### Fixed
 
 - **An order paid by installment plan at checkout is updated.** Notifications of a plan
