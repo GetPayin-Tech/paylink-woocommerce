@@ -38,6 +38,12 @@ class Paylink_Api {
     const OPERATION_INIT           = 'integration.v2.init';
     const OPERATION_RECURRING_INIT = 'integration.v2.recurring.init';
     const OPERATION_MANDATE_PREFIX = 'integration.v2.recurring.';
+    /**
+     * The language every request asks GetPayIn to answer in. GetPayIn words its messages by the
+     * language of the request, and the plugin matches a few of them ("in progress", "could not
+     * be confirmed", "already submitted"), so the language must not depend on GetPayIn's settings.
+     */
+    const LANGUAGE                 = 'en';
     const CHECK_STATUS_ENDPOINT    = '/api/integration/check-status';
     const OPERATION_CHECK_STATUS   = 'integration.check-status';
     /**
@@ -275,7 +281,7 @@ class Paylink_Api {
 
         return array(
             'body'    => (string) wp_json_encode($payload),
-            'headers' => array_merge(array('Accept' => 'application/json', 'Content-Type' => 'application/json'), $headers),
+            'headers' => array_merge(array('Accept' => 'application/json', 'Accept-Language' => self::LANGUAGE, 'Content-Type' => 'application/json'), $headers),
         );
     }
 
@@ -555,7 +561,7 @@ class Paylink_Api {
         $url       = $this->base_url . $path;
         $args      = array(
             'method'  => $method,
-            'headers' => array_merge(array('Accept' => 'application/json'), $headers),
+            'headers' => array_merge(array('Accept' => 'application/json', 'Accept-Language' => self::LANGUAGE), $headers),
             'timeout' => 30,
         );
         $auth = array('token' => $this->public_token, 'signature_v2' => $signature['signature_v2']);
@@ -616,7 +622,7 @@ class Paylink_Api {
 
         $response = wp_remote_post($url, array(
             'method'  => 'POST',
-            'headers' => array('Accept' => 'application/json'),
+            'headers' => array('Accept' => 'application/json', 'Accept-Language' => self::LANGUAGE),
             'body'    => $body,
             'timeout' => 30,
         ));
@@ -641,7 +647,7 @@ class Paylink_Api {
         );
 
         $response = wp_remote_get($url, array(
-            'headers' => array('Accept' => 'application/json'),
+            'headers' => array('Accept' => 'application/json', 'Accept-Language' => self::LANGUAGE),
             'timeout' => 30,
         ));
 
@@ -690,8 +696,9 @@ class Paylink_Api {
         $url      = $this->base_url . $endpoint;
         $boundary = wp_generate_password(24, false, false);
         $headers  = array(
-            'Accept'       => 'application/json',
-            'Content-Type' => 'multipart/form-data; boundary=' . $boundary,
+            'Accept'          => 'application/json',
+            'Accept-Language' => self::LANGUAGE,
+            'Content-Type'    => 'multipart/form-data; boundary=' . $boundary,
         );
 
         if (is_string($idempotency_key) && $idempotency_key !== '') {
