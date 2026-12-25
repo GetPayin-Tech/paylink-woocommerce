@@ -38,6 +38,7 @@ function paylink_test_reset() {
         'transients' => array(),
         'cache_deletes' => array(),
         'options'   => array(),
+        'autoload'  => array(),
     );
 }
 
@@ -512,6 +513,7 @@ class Paylink_Test_Wpdb {
                 return 0;
             }
             $rows[$args[0]] = $args[1];
+            $GLOBALS['paylink_test']['autoload'][$args[0]] = $args[2];
 
             return 1;
         }

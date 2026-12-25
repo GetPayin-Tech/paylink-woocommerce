@@ -41,6 +41,17 @@ class SiteReferenceTest extends TestCase {
     }
 
     /**
+     * The id is read on every request, so its row is written autoloaded, and the cached list of
+     * autoloaded rows is dropped so the next read sees it.
+     */
+    public function test_the_store_id_is_written_autoloaded() {
+        Paylink_Site::prefix();
+
+        $this->assertSame('yes', $GLOBALS['paylink_test']['autoload'][Paylink_Site::OPTION]);
+        $this->assertContains('options:alloptions', $GLOBALS['paylink_test']['cache_deletes']);
+    }
+
+    /**
      * Two stores get two ids, so the same user id is not the same reference.
      */
     public function test_two_stores_do_not_share_references() {
