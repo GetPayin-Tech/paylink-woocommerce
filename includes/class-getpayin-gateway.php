@@ -2238,7 +2238,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * amount, and a redelivery of the same one is ignored.
      *
      * @param WC_Order $order   Order instance.
-     * @param array    $payload Verified, normalised webhook.
+     * @param array    $payload Verified, normalized webhook.
      * @return void
      */
     private function record_refund_webhook($order, array $payload) {
@@ -2436,7 +2436,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         }
 
         if (empty($normalized['invoice_id']) || empty($normalized['status'])) {
-            $this->log('Webhook missing required fields after normalisation', 'warning');
+            $this->log('Webhook missing required fields after normalization', 'warning');
             status_header(400);
             exit;
         }
@@ -2451,7 +2451,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
              * @param bool  $handled    Whether the subscriptions layer handled the event.
              * @param array $payload    Verified webhook payload. A webhook that only the old
              *                          `signature` vouches for carries its core fields alone.
-             * @param array $normalized Normalised invoice_id/status view.
+             * @param array $normalized Normalized invoice_id/status view.
              * @param self  $gateway    Gateway instance.
              */
             $handled = apply_filters('paylink_handle_subscription_webhook', false, $verified, $normalized, $this);
@@ -2884,7 +2884,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * @param string   $status     Status string from GetPayIn.
      * @param string   $source     Notification source (webhook|redirect).
      * @param string   $invoice_id Invoice identifier from GetPayIn.
-     * @return string Normalised result (success|authorized|failed|pending|installment|retry|refunded|unknown).
+     * @return string Normalized result (success|authorized|failed|pending|installment|retry|refunded|unknown).
      */
     private function update_order_status_from_gateway($order, $status, $source, $invoice_id = '') {
         if (!$order instanceof WC_Order) {
@@ -3203,7 +3203,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      *
      * @param array  $params  Decoded callback payload (browser return or webhook).
      * @param string $context Paylink_Signature::CONTEXT_REDIRECT or CONTEXT_WEBHOOK.
-     * @return array|null Normalised invoice_id/status view, or null when it does not verify.
+     * @return array|null Normalized invoice_id/status view, or null when it does not verify.
      */
     private function verified_callback(array $params, $context) {
         if (!Paylink_Signature::verify_callback($context, $params, (string) $this->hash_token)) {

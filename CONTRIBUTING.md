@@ -74,7 +74,7 @@ can't shift a position or be believed. When GetPayIn adds a signed webhook field
 add it to that list (in its documented position for version 1), and only if
 GetPayIn signs it.
 
-| Server behaviour | `Paylink_Signature::callback_fields()` |
+| Webhook field | `Paylink_Signature::callback_fields()` |
 | --- | --- |
 | Signed | **must** list it |
 | Sent unsigned | **must not** list it |
