@@ -523,8 +523,9 @@ trait Paylink_Saved_Cards {
      * arrived). An order that is no longer waiting for payment (cancelled, refunded), or whose
      * shopper opened another way to pay after the attempt started, is not sent, and a note asks
      * the merchant to check GetPayIn: the saved card could be charged on top of that payment.
-     * This resend can be the first charge, up to about two and a half hours after checkout and
-     * with no shopper present. A paid answer completes the order; a decline closes the attempt;
+     * This resend can be the first charge, up to about two and a half hours after checkout
+     * while WP-Cron runs on time (later on a quiet store, where it runs only when a page is
+     * visited) and with no shopper present. A paid answer completes the order; a decline closes the attempt;
      * an answer that says nothing schedules another try later, up to CARD_RESEND_MAX tries, and
      * then leaves a note for the merchant. A charge that needs the shopper's bank cannot be
      * finished without the shopper: the attempt is closed and a note says the shopper must pay

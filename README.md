@@ -184,8 +184,11 @@ it. It asks GetPayIn for the invoice status instead. If the invoice is paid, the
 completes. Otherwise the order stays as it is and the shopper goes to the order's pay
 page with a neutral message ("We could not confirm this payment yet. If you were
 charged, your order updates automatically."). The pay page reuses the same GetPayIn
-invoice while the order is unpaid, so GetPayIn's hold stops a second charge, and the
-webhook completes the order if the payment went through.
+invoice while the order is unpaid, and GetPayIn's own hold on a payment it is still
+checking applies to that invoice. The webhook completes the order if the payment went
+through. A hosted payment the bank declines arrives as an `invoice.not_paid` webhook, which
+moves the order to Pending, not Failed, so the shopper can pay it again. Look at an order in
+GetPayIn before you cancel or refund it.
 
 ## Test mode
 
@@ -262,20 +265,22 @@ Paying with a saved card asks GetPayIn to prepare 3-D Secure and then charges th
 When the bank wants the shopper to confirm, the shopper is taken to the bank's page and
 back to your store, and the payment is finished then. The order is paid only on
 GetPayIn's answer or a verified webhook. A charge GetPayIn does not answer is not
-treated as a decline: the order stays as it is, the shopper may try again with the same
-card, and the plugin also sends the same request again in the background a few minutes
+treated as a decline: the order stays Pending, the shopper reads that the payment is being
+confirmed and may try again with the same card, and the plugin also sends the same request again in the background a few minutes
 later (WP-Cron, up to five times, with growing waits). Every send carries the same
 Idempotency-Key, so GetPayIn answers with the result of the first charge instead of
-charging again. The background send can be the first charge: it can run up to about 2.5
-hours after checkout, with no shopper present. It never runs for an order that is no
+charging again. The background send can be the first charge: with no shopper present, it
+can run up to about 2.5 hours after checkout while WP-Cron runs on time, and later on a
+quiet store, where WP-Cron runs only when a page is visited. It never runs for an order that is no
 longer waiting for payment (a cancelled order, for example) or after another payment
 method was opened on the order: a note on the order asks you to check GetPayIn instead.
 If the bank asks for a security check during a background send, the attempt is closed
 with a note and the shopper must pay again. A repeat refused before GetPayIn looks at the
 key (a 422 with a list of errors, a 401, 403 or 404) leaves the attempt open; only a bank
-decline closes it. When a repeat is answered "already submitted", the shopper is told to
-use another payment method. If it still has not answered, a note is left on the order: check it in
-GetPayIn before taking another payment. Deleting a saved card in **My account** revokes it at GetPayIn.
+decline closes it. When a repeat is answered "already submitted", the shopper is told the
+earlier payment is still being confirmed, and is not sent to another payment method while
+the attempt is open. If it still has not answered, the order stays Pending and a note is left
+on the order: check it in GetPayIn before taking another payment. Deleting a saved card in **My account** revokes it at GetPayIn.
 
 The result of a saved-card charge is sent only to the webhook URL registered in the
 GetPayIn dashboard, never to the per-request webhook URL. Register
