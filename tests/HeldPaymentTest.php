@@ -2,8 +2,8 @@
 /**
  * An UNPAID return is a decline or a payment GetPayIn is still confirming. The two look the same
  * on the link and the wording that tells them apart is translated, so the message is never read:
- * the invoice is asked, PAID completes the order, anything else puts the order on hold and sends
- * the shopper to the thank-you page, so the order cannot be paid again while GetPayIn decides.
+ * the invoice is asked, PAID completes the order, anything else sends the shopper to the order's
+ * pay page, which reuses the same invoice so the server's hold stops a second charge.
  *
  * @package GetPayIn_WooCommerce
  */
@@ -51,10 +51,10 @@ class HeldPaymentTest extends GatewayTestCase {
     }
 
     /**
-     * Whatever the language of the message, an unconfirmed return puts the order on hold and
-     * goes to the thank-you page with the neutral message.
+     * Whatever the language of the message, an unconfirmed return keeps the order as it is and
+     * goes to the pay page with the neutral message.
      */
-    public function test_an_unconfirmed_return_holds_the_order_whatever_the_message() {
+    public function test_an_unconfirmed_return_goes_to_the_pay_page_whatever_the_message() {
         foreach (array(
             self::HELD,
             'Payment failed',
@@ -67,9 +67,8 @@ class HeldPaymentTest extends GatewayTestCase {
 
             $redirect = $this->run_return($this->gateway(), $this->return_params('UNPAID', $message));
 
-            $this->assertSame($order->get_checkout_order_received_url(), $redirect);
-            $this->assertSame('on-hold', $order->get_status());
-            $this->assertFalse($order->needs_payment());
+            $this->assertSame($order->get_checkout_payment_url(true), $redirect);
+            $this->assertSame('pending', $order->get_status());
             $this->assertSame('We could not confirm this payment yet. If you were charged, your order updates automatically.', $this->notices());
         }
     }
@@ -85,7 +84,7 @@ class HeldPaymentTest extends GatewayTestCase {
         $this->run_return($this->gateway(), $this->return_params('UNPAID', self::HELD));
         $sent = count($GLOBALS['paylink_test']['http']);
 
-        $result = $this->gateway()->process_payment(10);
+        $result = $this->resume_checkout($this->gateway(), $order);
 
         $this->assertSame('https://pay.example.test/c/501', $result['redirect']);
         $this->assertCount($sent, $GLOBALS['paylink_test']['http']);
@@ -114,9 +113,8 @@ class HeldPaymentTest extends GatewayTestCase {
         $redirect = $this->run_return($this->gateway(), $this->return_params('UNPAID', 'Payment failed'));
 
         $this->assertStringContainsString('could not confirm', $this->notices());
-        $this->assertSame($order->get_checkout_order_received_url(), $redirect);
+        $this->assertSame($order->get_checkout_payment_url(true), $redirect);
         $this->assertFalse($order->is_paid());
-        $this->assertSame('on-hold', $order->get_status());
     }
 
     /**

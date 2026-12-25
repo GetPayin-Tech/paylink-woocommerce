@@ -53,7 +53,6 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const META_CARD_REQUEST     = '_paylink_card_request';
     const META_CARD_RESENDS     = '_paylink_card_resends';
     const META_CARD_SUPERSEDED  = '_paylink_card_superseded';
-    const META_CONFIRMING       = '_paylink_confirming';
     const CARD_RESEND_HOOK      = 'paylink_resend_card_charge';
     /**
      * Seconds before the first background resend of a card charge; it doubles each time.
@@ -2836,10 +2835,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
         if (strtolower($status) === 'unpaid' && !$order->is_paid() && !$this->holds_authorization($order)) {
             if (!$this->invoice_is_paid($invoice_id)) {
-                $this->hold_for_confirmation($order, __('GetPayIn has not confirmed the payment yet. The order is on hold until GetPayIn reports a result.', 'paylink-woocommerce'));
-                $order->save();
                 wc_add_notice(__('We could not confirm this payment yet. If you were charged, your order updates automatically.', 'paylink-woocommerce'), 'notice');
-                $this->redirect_after_return($order, true);
+                $this->redirect_after_return($order, false, true);
                 return;
             }
 
@@ -2897,8 +2894,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * the wording that tells them apart is translated for the shopper, so the link's message is
      * never read. The invoice is asked instead: GetPayIn may have found the payment by now.
      * Anything but a clear PAID, including a status check that fails, means "not confirmed":
-     * the order is put on hold, so it cannot be paid again while GetPayIn decides, and the
-     * shopper is sent to the thank-you page.
+     * the order is left as it is and the shopper is sent back to its pay page, which reuses the
+     * same invoice, so GetPayIn's hold on a payment it is still checking stops a second charge.
      *
      * @param string $invoice_id Verified invoice id of the return.
      * @return bool True only when GetPayIn reports the invoice PAID.
@@ -3079,7 +3076,6 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             case 'processing':
                 if (!$order->is_paid()) {
                     $order->delete_meta_data(self::META_AUTHORIZED);
-                    $order->delete_meta_data(self::META_CONFIRMING);
                     $order->update_meta_data(self::META_INVOICE_ID, (string) $invoice_id);
                     $order->payment_complete($invoice_id);
                     $order->add_order_note(sprintf(
@@ -3110,7 +3106,6 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             case 'cancelled':
                 if (!$order->is_paid()) {
                     $this->close_card_attempt($order);
-                    $order->delete_meta_data(self::META_CONFIRMING);
                     $order->delete_meta_data(self::META_CHECKOUT_URL);
                     $order->delete_meta_data(self::META_CHECKOUT_EXPIRES);
                     $order->delete_meta_data(self::META_CHECKOUT_TOTAL);
@@ -3148,7 +3143,6 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                     return 'authorized';
                 }
 
-                $order->delete_meta_data(self::META_CONFIRMING);
                 $order->update_status('pending', sprintf(
                     /* translators: %s: notification context */
                     __('Payment marked unpaid via GetPayIn (%s).', 'paylink-woocommerce'),
@@ -3204,25 +3198,11 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                     return 'authorized';
                 }
 
-                $pending_note = sprintf(
+                $order->update_status('pending', sprintf(
                     /* translators: %s: notification context */
                     __('Payment pending via GetPayIn (%s).', 'paylink-woocommerce'),
                     $context
-                );
-
-                if ($this->is_confirming_hold($order)) {
-                    $this->log(sprintf('Pending status for order #%d, which GetPayIn is still confirming, keeps it on hold (source: %s)', $order->get_id(), $source));
-
-                    return 'pending';
-                }
-
-                if ($source === 'saved card') {
-                    $this->hold_for_confirmation($order, $pending_note);
-
-                    return 'pending';
-                }
-
-                $order->update_status('pending', $pending_note);
+                ));
                 $this->log(sprintf('Payment pending for order #%d (status: %s, source: %s)', $order->get_id(), $normalized_status, $source));
                 return 'pending';
 
@@ -3258,7 +3238,6 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             case 'reversed':
                 if (!$order->is_paid()) {
                     $order->delete_meta_data(self::META_AUTHORIZED);
-                    $order->delete_meta_data(self::META_CONFIRMING);
                     $this->add_meta_value($order, self::META_RELEASED, (string) $invoice_id);
                     $order->update_status('cancelled', sprintf(
                         /* translators: %s: notification context */
@@ -3508,56 +3487,6 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         }
 
         return true;
-    }
-
-    /**
-     * Put an order on hold while GetPayIn is still confirming its payment: a return that
-     * GetPayIn's status check did not confirm, or a saved card answer that was lost. A held order
-     * cannot be paid again from My account, and WooCommerce does not cancel it on its own, so
-     * the shopper cannot pay twice while GetPayIn decides. A paid or declined notification moves
-     * it on. Only a pending or failed order is held: a paid, cancelled or authorized one is left
-     * as it is.
-     *
-     * @param WC_Order $order Order instance.
-     * @param string   $note  Order note that says why.
-     * @return bool Whether the order was put on hold.
-     */
-    private function hold_for_confirmation($order, $note) {
-        if (!$order->has_status(array('pending', 'failed'))) {
-            return false;
-        }
-
-        $order->update_meta_data(self::META_CONFIRMING, '1');
-        $order->update_status('on-hold', $note);
-
-        return true;
-    }
-
-    /**
-     * Whether an order is on hold by {@see hold_for_confirmation()}, not for an authorization or
-     * an installment plan.
-     *
-     * @param WC_Order $order Order instance.
-     * @return bool
-     */
-    private function is_confirming_hold($order) {
-        return $order->has_status('on-hold') && (string) $order->get_meta(self::META_CONFIRMING) === '1';
-    }
-
-    /**
-     * Open a held order for payment again, after GetPayIn gave a definite answer that is not a
-     * payment, so the shopper can pay.
-     *
-     * @param WC_Order $order Order instance.
-     * @return void
-     */
-    private function release_confirming_hold($order) {
-        if (!$this->is_confirming_hold($order)) {
-            return;
-        }
-
-        $order->delete_meta_data(self::META_CONFIRMING);
-        $order->update_status('pending', __('GetPayIn answered, so the order can be paid again.', 'paylink-woocommerce'));
     }
 
     /**

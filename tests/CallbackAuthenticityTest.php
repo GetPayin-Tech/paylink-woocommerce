@@ -51,7 +51,7 @@ class CallbackAuthenticityTest extends GatewayTestCase {
         $this->run_return($this->gateway(), $params);
 
         $this->assertFalse($order->is_paid());
-        $this->assertSame('on-hold', $order->get_status());
+        $this->assertSame('pending', $order->get_status());
     }
 
     /**

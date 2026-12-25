@@ -80,6 +80,25 @@ abstract class GatewayTestCase extends TestCase {
     }
 
     /**
+     * Pay an order again the way WooCommerce does. At checkout, WooCommerce reuses the order of
+     * the session only while it is pending or failed; an order in any other status is never
+     * resumed and the shopper gets a new order. A test that retries an order through here fails
+     * when the order is in a status WooCommerce would not reuse.
+     *
+     * @param WC_Gateway_Paylink $gateway Gateway.
+     * @param WC_Order           $order   Order the shopper pays again.
+     * @return array process_payment result.
+     */
+    protected function resume_checkout($gateway, $order) {
+        $this->assertTrue(
+            $order->has_status(array('pending', 'failed')),
+            'WooCommerce resumes only a pending or failed order, not one that is ' . $order->get_status()
+        );
+
+        return $gateway->process_payment($order->get_id());
+    }
+
+    /**
      * Version 1 signature of a callback: the signed values joined with nothing between them.
      *
      * @param array $values Values in signature order.

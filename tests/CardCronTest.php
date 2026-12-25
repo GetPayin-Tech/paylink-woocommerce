@@ -151,7 +151,7 @@ class CardCronTest extends GatewayTestCase {
         $order   = $this->order_of_user();
         $gateway = $this->lost_first_charge();
         $this->queue($status, $body);
-        $result = $gateway->process_payment(7);
+        $result = $this->resume_checkout($gateway, $order);
 
         $this->assertSame('failure', $result['result']);
         $this->assertSame('1', (string) $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
@@ -189,7 +189,7 @@ class CardCronTest extends GatewayTestCase {
 
         $this->queue(200, array('data' => array('reference_id' => 'ref-2')));
         $this->queue(201, array('data' => array('invoice_id' => 902, 'paid_status' => 'PAID')));
-        $result  = $gateway->process_payment(7);
+        $result  = $this->resume_checkout($gateway, $order);
         $charges = $this->charges();
 
         $this->assertSame('success', $result['result']);
@@ -206,7 +206,7 @@ class CardCronTest extends GatewayTestCase {
         $gateway = $this->lost_first_charge();
         $_POST['wc-paylink-payment-token'] = 'new';
         $this->queue(200, array('data' => array('checkout_url' => 'https://pay.example.test/c/1', 'invoice_id' => 55, 'expires_at' => '2099-01-01 00:00:00')));
-        $gateway->process_payment(7);
+        $this->resume_checkout($gateway, $order);
         $this->queue(201, array('data' => array('invoice_id' => 900, 'paid_status' => 'PAID')));
         $gateway->run_card_resend(7);
 
@@ -225,7 +225,7 @@ class CardCronTest extends GatewayTestCase {
         $order->update_meta_data(WC_Gateway_Paylink::META_CHECKOUT_EXPIRES, '2099-01-01 00:00:00');
         $order->update_meta_data(WC_Gateway_Paylink::META_CHECKOUT_TOTAL, $this->call($gateway, 'order_total_signature', array($order)));
         $_POST['wc-paylink-payment-token'] = 'new';
-        $result = $gateway->process_payment(7);
+        $result = $this->resume_checkout($gateway, $order);
         $this->queue(201, array('data' => array('invoice_id' => 900, 'paid_status' => 'PAID')));
         $gateway->run_card_resend(7);
 
@@ -234,18 +234,19 @@ class CardCronTest extends GatewayTestCase {
     }
 
     /**
-     * A repeat answered "already submitted" tells the shopper to use another payment method,
-     * not the same card, and leaves the attempt open.
+     * A repeat answered "already submitted" tells the shopper the earlier payment is still being
+     * confirmed, does not send them to another payment method while the attempt is open, and
+     * leaves the attempt open.
      */
-    public function test_already_submitted_tells_the_shopper_to_use_another_method() {
+    public function test_already_submitted_tells_the_shopper_it_is_still_being_confirmed() {
         $order   = $this->order_of_user();
         $gateway = $this->lost_first_charge();
         $this->queue(422, array('success' => false, 'message' => 'This charge was already submitted with the same idempotency key.', 'reason_code' => null));
-        $result = $gateway->process_payment(7);
+        $result = $this->resume_checkout($gateway, $order);
 
         $this->assertSame('failure', $result['result']);
-        $this->assertStringContainsString('choose another payment method', $result['messages']);
-        $this->assertStringNotContainsString('same card', $result['messages']);
+        $this->assertStringContainsString('not been confirmed yet', $result['messages']);
+        $this->assertStringNotContainsString('another payment method', $result['messages']);
         $this->assertSame('1', (string) $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
     }
 }
