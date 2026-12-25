@@ -369,7 +369,7 @@ trait Paylink_Saved_Cards {
      * leaves it unknown whether the card was charged. None of them is a decline: the order is
      * left as it is and the attempt stays open. When the answer
      * names the invoice, it is kept and asked about with a status check: PAID completes the
-     * order, a failed or reversed invoice closes the attempt, anything else keeps waiting. (The
+     * order, a voided or reversed invoice closes the attempt, anything else keeps waiting. (The
      * "already submitted" answer of GetPayIn carries no invoice today, so it usually keeps
      * waiting until GetPayIn reports the order.) A 422 under `idempotency_key` means the kept
      * request no longer matches the key and is logged as such. Any other refusal is a decline or
@@ -426,8 +426,8 @@ trait Paylink_Saved_Cards {
     }
 
     /**
-     * Ask GetPayIn how an invoice of an open attempt ended. PAID completes the order; a failed,
-     * declined, voided or reversed invoice closes the attempt so the next try gets a new key;
+     * Ask GetPayIn how an invoice of an open attempt ended. PAID completes the order; a voided
+     * or reversed invoice closes the attempt so the next try gets a new key;
      * any other answer, an answer for another order or no answer is null, and the attempt stays
      * open.
      *
@@ -460,7 +460,7 @@ trait Paylink_Saved_Cards {
             return array('result' => 'success', 'redirect' => $order->get_checkout_order_received_url());
         }
 
-        if (in_array($paid, array('FAILED', 'DECLINED', 'VOIDED', 'REVERSED'), true)) {
+        if (in_array($paid, array('VOIDED', 'REVERSED'), true)) {
             $this->close_card_attempt($order);
             $order->save();
 

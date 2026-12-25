@@ -427,9 +427,28 @@ class SavedCardsTest extends GatewayTestCase {
     }
 
     /**
-     * "Already submitted" with an invoice id is resolved with a status check, and PAID completes.
+     * The real "already submitted" answer carries no invoice id: nothing is asked about, the
+     * order is left as it is, and the attempt stays open.
      */
-    public function test_already_submitted_with_an_invoice_is_resolved_by_a_status_check() {
+    public function test_already_submitted_as_the_server_sends_it_keeps_the_attempt_open() {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+        $calls   = count($GLOBALS['paylink_test']['http']);
+
+        $this->queue(422, array('success' => false, 'message' => 'This charge was already submitted with the same idempotency key.', 'reason_code' => null));
+        $second = $gateway->process_payment(7);
+
+        $this->assertSame('failure', $second['result']);
+        $this->assertCount($calls + 1, $GLOBALS['paylink_test']['http']);
+        $this->assertSame('1', $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
+        $this->assertSame('pending', $order->get_status());
+    }
+
+    /**
+     * Forward-compatible case: should GetPayIn name the invoice in the "already submitted"
+     * answer, it is resolved with a status check, and PAID completes.
+     */
+    public function test_forward_compatible_already_submitted_with_an_invoice_is_resolved_by_a_status_check() {
         $order   = $this->order_of_user();
         $gateway = $this->lost_first_charge();
 
@@ -446,10 +465,11 @@ class SavedCardsTest extends GatewayTestCase {
     }
 
     /**
-     * "Already submitted" with an invoice that is still unpaid keeps the attempt open, and one
-     * that GetPayIn reports failed closes it.
+     * Forward-compatible case: an invoice named in the answer that is still unpaid keeps the
+     * attempt open, a status that is not a paid status of GetPayIn does too, and a voided
+     * invoice closes it.
      */
-    public function test_a_status_check_keeps_waiting_or_declines() {
+    public function test_forward_compatible_a_status_check_keeps_waiting_or_declines() {
         $order   = $this->order_of_user();
         $gateway = $this->lost_first_charge();
 
@@ -458,6 +478,12 @@ class SavedCardsTest extends GatewayTestCase {
         $waiting = $gateway->process_payment(7);
 
         $this->assertSame('failure', $waiting['result']);
+        $this->assertSame('1', $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
+
+        $this->queue(422, array('message' => 'This charge was already submitted with the same idempotency key.', 'data' => array('invoice_id' => 901)));
+        $this->queue(200, array('data' => array('invoice_id' => 901, 'paid_status' => 'DECLINED')));
+        $gateway->process_payment(7);
+
         $this->assertSame('1', $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
 
         $this->queue(422, array('message' => 'This charge was already submitted with the same idempotency key.', 'data' => array('invoice_id' => 901)));
