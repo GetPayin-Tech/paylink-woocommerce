@@ -69,10 +69,10 @@ not. `auth_code` is the existing example of the second case: sent in the payload
 deliberately unsigned.
 
 `Paylink_Signature::callback_fields()` rebuilds what a callback signs from an explicit
-list of names rather than iterating the whole payload, precisely so a stray or
-unsigned field can't shift a position or be believed. When the server adds a signed
-webhook field, add it to that list (in the position the server puts it for
-version 1) — and only if the server signs it.
+list of names rather than iterating the whole payload, so a stray or unsigned field
+can't shift a position or be believed. When GetPayIn adds a signed webhook field,
+add it to that list (in its documented position for version 1), and only if
+GetPayIn signs it.
 
 | Server behaviour | `Paylink_Signature::callback_fields()` |
 | --- | --- |
