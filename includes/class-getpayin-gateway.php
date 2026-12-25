@@ -35,8 +35,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const API_ENDPOINT_TEST     = 'https://pay.getpayin.com';
     const LOG_SOURCE            = 'paylink';
     /**
-     * Seconds a checkout lock holds if it is never released. It is twice the 30
-     * second request timeout, so a request that waits the full timeout still holds its lock.
+     * Seconds a checkout lock holds if it is never released. It is twice the 30 second request
+     * timeout, so a request that waits the full timeout still holds its lock. A request that
+     * makes a slow chain of calls (a customer, products, then the checkout) can run longer than
+     * that, and its lock can expire while it is still working. A second request can then take
+     * the lock; the Idempotency-Key of the checkout is what stops it from creating a second
+     * charge.
      */
     const PROCESS_LOCK_TTL      = 60;
     const SUPPORT_EMAIL         = 'support@getpayin.com';

@@ -1,6 +1,6 @@
 <?php
 /**
- * The lock of a checkout and of a 3-D Secure return cannot be taken twice.
+ * The lock of a checkout cannot be taken twice.
  *
  * @package GetPayIn_WooCommerce
  */
