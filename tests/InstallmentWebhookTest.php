@@ -91,6 +91,23 @@ class InstallmentWebhookTest extends GatewayTestCase {
     }
 
     /**
+     * A plan_completed event whose invoice is not PAID does not pay the order: the invoice
+     * status decides, so a plan still running keeps the order on hold.
+     */
+    public function test_a_plan_completed_event_without_a_paid_invoice_does_not_pay_the_order() {
+        $order = $this->order_with_invoice(10, '501', 'on-hold');
+
+        $this->deliver($this->body('installment.plan_completed', 'PARTIALLY_PAID'));
+
+        $this->assertFalse($order->is_paid());
+        $this->assertSame('on-hold', $order->get_status());
+
+        $this->deliver($this->body('installment.plan_completed', 'UNPAID'));
+
+        $this->assertFalse($order->is_paid());
+    }
+
+    /**
      * A failed installment leaves a note and does not fail the order.
      */
     public function test_a_failed_installment_adds_a_note_only() {

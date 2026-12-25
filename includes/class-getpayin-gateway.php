@@ -3431,7 +3431,9 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * The order status a webhook event stands for when the `invoice_status` alone does not say.
      * The installment events (plan activated, charged, payment failed, suspended, completed)
      * say where an installment plan stands: the invoice is PARTIALLY_PAID until the plan is
-     * paid in full. `invoice.authorized` and `invoice.authorization_reversed` both carry `invoice_status` UNPAID, because the invoice is not paid; the event
+     * paid in full. `installment.plan_completed` pays the order only when its `invoice_status`
+     * is PAID; with any other status it is handled by that status like any other webhook.
+     * `invoice.authorized` and `invoice.authorization_reversed` both carry `invoice_status` UNPAID, because the invoice is not paid; the event
      * says what happened. The event is read only when it was verified.
      *
      * @param string $event  Verified event name, or ''.
@@ -3442,10 +3444,13 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         $installment = array(
             'installment.plan_activated'  => 'PARTIALLY_PAID',
             'installment.charged'         => 'PARTIALLY_PAID',
-            'installment.plan_completed'  => 'PAID',
             'installment.payment_failed'  => 'installment_failed',
             'installment.plan_suspended'  => 'installment_suspended',
         );
+
+        if ($event === 'installment.plan_completed' && strtoupper(trim($status)) === 'PAID') {
+            return 'PAID';
+        }
 
         if (isset($installment[$event])) {
             return $installment[$event];
