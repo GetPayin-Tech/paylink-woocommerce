@@ -65,6 +65,9 @@ All options live on the gateway settings screen.
 | **Installments** | Offer a fixed number of installments (2–24) on the hosted checkout. Requires installments enabled on your account. |
 | **Embedded checkout** | Off by default. When on, the hosted checkout is embedded in an iframe on the order-pay page instead of redirecting, so shoppers stay on your store. One-off payments only — subscriptions always redirect. Requires the integration **Origin** to exactly match your store URL. |
 | **Callback URLs** | On by default. Over HTTPS, the plugin sends its own return and webhook URLs with every request, so you don't register them in the dashboard. They must resolve to your integration's registered domain. Turn off to use dashboard-configured URLs instead. |
+| **Customers: Link orders to GetPayIn customers** | Off by default. See [Customers, products and saved cards](#customers-products-and-saved-cards). |
+| **Products: Send order lines as GetPayIn products** | Off by default. See [Customers, products and saved cards](#customers-products-and-saved-cards). |
+| **Saved cards: Let shoppers save a card** | Off by default. Works with the `Capture` payment action. See [Customers, products and saved cards](#customers-products-and-saved-cards). |
 | **Test Mode** | Route to test credentials and surface the sandbox card reference. |
 | **Debug Log** | Log requests/responses to **WooCommerce → Status → Logs** (source `paylink`), with tokens and signatures redacted. |
 
@@ -203,6 +206,51 @@ matches your store domain; otherwise fix the dashboard URLs.
 **"must be on the integration's registered domain"** — your store domain doesn't
 match the integration's Origin/URL host. Align the Origin, or turn off **Callback
 URLs** and register the URLs in the dashboard.
+
+## Customers, products and saved cards
+
+Each of these is a separate option, off by default. A store that does not turn them on
+sends exactly what it sent before.
+
+### Link orders to GetPayIn customers
+
+For a logged-in customer the plugin finds the matching customer in GetPayIn by a stable
+reference made from their WordPress user id (`wc_user_<id>`), or creates it, and sends
+its id (`customer_id`) with the order instead of the billing name and email. The id is
+kept in the user's meta, and the customer is updated when their billing name, email or
+phone changes. Guests are sent as before. So are names GetPayIn does not accept (letters
+and spaces only, up to 95 characters each) and any order where the customer cannot be
+found or created: a customer problem never stops a checkout.
+
+### Send order lines as GetPayIn products
+
+Each product or variation in the order is saved as a GetPayIn product under the
+reference `wc_product_<id>`, with its name, its price in minor units (12345 is 123.45),
+the order currency and up to eight https images, and the order is sent as those
+products and quantities so GetPayIn can report on them. The price of a line is its price
+in the order, divided by its quantity. The order is sent this way only when the lines add
+up to the order total exactly. An order with shipping, a fee, a coupon or tax on top, a
+fractional quantity, more than 50 different products, or any product that could not be
+saved is sent as a single amount, as before.
+
+### Let shoppers save a card
+
+With this on (and the **Capture** payment action), a logged-in shopper sees their saved
+cards and a **Save card** box at checkout. The card is entered on the GetPayIn checkout
+and kept by GetPayIn: no card number ever reaches your store. The plugin stores only a
+WooCommerce payment token (brand, last four digits and expiry) after GetPayIn confirms
+the card with a signed `card_token.created` webhook, so the webhook URL must be
+reachable. The token on the browser return link is not signed and is never used.
+
+Paying with a saved card asks GetPayIn to prepare 3-D Secure and then charges the card.
+When the bank wants the shopper to confirm, the shopper is taken to the bank's page and
+back to your store, and the payment is finished then. The order is paid only on
+GetPayIn's answer or a verified webhook. A charge GetPayIn does not answer is not
+treated as a decline: the order stays as it is and the shopper is asked not to pay
+again. Deleting a saved card in **My account** revokes it at GetPayIn.
+
+Saved cards need card saving to be enabled on your GetPayIn account. Without it GetPayIn
+refuses the request and the plugin sends the checkout again without saving the card.
 
 ## Refunds
 

@@ -42,6 +42,25 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   store's webhook URL is not https, or when the Site Address and WordPress Address
   differ in scheme or host, which usually means a redirect.
 
+- **Link orders to GetPayIn customers (off by default).** For a logged-in customer the
+  plugin finds or creates the matching GetPayIn customer by a stable reference, keeps its
+  id in the user's meta, updates it when the billing name, email or phone changes, and
+  sends `customer_id` with the order. Guests, names GetPayIn does not accept and any
+  customer lookup or create failure fall back to the billing name and email.
+
+- **Send order lines as GetPayIn products (off by default).** Each line is saved as a
+  GetPayIn product (price in minor units, the order currency, up to eight https images)
+  and the order is sent as `items`, signed in both signature versions. Items are used
+  only when the lines add up to the order total exactly; shipping, fees, coupons, tax or
+  any sync failure send the order as a single amount, as before.
+
+- **Saved cards (off by default).** Logged-in shoppers can save the card they pay with
+  and pay with it later. The card is kept as a WooCommerce payment token only from the
+  signed `card_token.created` webhook. Paying with a saved card prepares 3-D Secure,
+  charges with an Idempotency-Key, sends the shopper to the bank's confirmation page
+  when it is asked for, and finishes the charge on return. Deleting a saved card in My
+  account revokes it at GetPayIn. Needs the Capture payment action.
+
 ### Fixed
 
 - **An order paid by installment plan at checkout is updated.** Notifications of a plan
