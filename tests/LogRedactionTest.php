@@ -30,4 +30,63 @@ class LogRedactionTest extends GatewayTestCase {
         }
         $this->assertStringContainsString('501', $logged);
     }
+
+    /**
+     * The log lines an API client wrote while making calls.
+     *
+     * @param callable $call Receives the client and makes the calls.
+     * @return string
+     */
+    private function logged(callable $call) {
+        $lines = array();
+        $api   = new Paylink_Api('https://pay.example.test', 'pub', self::HASH_TOKEN, static function ($message) use (&$lines) {
+            $lines[] = $message;
+        });
+
+        $call($api);
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * An answer is logged with its card token, access token, step-up page and transaction id
+     * masked, also inside the nested data.
+     */
+    public function test_secrets_in_an_answer_are_masked_in_the_log() {
+        $GLOBALS['paylink_test']['http_next'][] = array('code' => 202, 'body' => json_encode(array('success' => true, 'data' => array(
+            'invoice_id'                    => 321,
+            'card_token'                    => 'tok_live_abcdefghijkl',
+            'access_token'                  => 'jwt-access-abcdefghijkl',
+            'step_up_url'                   => 'https://bank.example.test/stepup?x=secretvalue123',
+            'authentication_transaction_id' => 'txn-abcdefghijkl-999',
+        ))));
+
+        $logged = $this->logged(static function ($api) {
+            $api->token_authentication_complete('tok_live_abcdefghijkl', '321', 'txn-abcdefghijkl-999');
+        });
+
+        foreach (array('jwt-access-abcdefghijkl', 'secretvalue123', 'txn-abcdefghijkl-999') as $secret) {
+            $this->assertStringNotContainsString($secret, $logged);
+        }
+        $this->assertStringNotContainsString('"card_token":"tok_live_abcdefghijkl"', substr($logged, strpos($logged, 'response')));
+        $this->assertStringContainsString('321', $logged);
+    }
+
+    /**
+     * A customer's name, email and phone in an answer are not written to the log.
+     */
+    public function test_a_customer_answer_hides_personal_data_in_the_log() {
+        $GLOBALS['paylink_test']['http_next'][] = array('code' => 200, 'body' => json_encode(array('success' => true, 'data' => array(array(
+            'id' => 'cust_1', 'first_name' => 'Ada', 'last_name' => 'Lovelace', 'email' => 'ada@example.test', 'phone' => '+201000000000', 'external_reference' => 'wc_user_42',
+        )))));
+
+        $logged = $this->logged(static function ($api) {
+            $api->find_customers('wc_user_42');
+        });
+
+        foreach (array('Ada', 'Lovelace', 'ada@example.test', '+201000000000') as $personal) {
+            $this->assertStringNotContainsString($personal, substr($logged, strpos($logged, 'response')));
+        }
+        $this->assertStringContainsString('cust_1', $logged);
+    }
 }

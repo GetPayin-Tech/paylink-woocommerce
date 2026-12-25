@@ -647,7 +647,7 @@ class Paylink_Api {
         $body   = wp_remote_retrieve_body($response);
         $body   = is_string($body) ? $body : '';
 
-        $this->log(sprintf('Checkout response (%d): %s', $status, substr($body, 0, 4000)));
+        $this->log(sprintf('Checkout response (%d): %s', $status, $this->response_for_log($body)));
 
         $decoded = $body !== '' ? json_decode($body, true) : null;
         if (!is_array($decoded)) {
@@ -709,7 +709,7 @@ class Paylink_Api {
             $decoded = array();
         }
 
-        $this->log(sprintf('API %s response (%d): %s', $context, $status, substr($body, 0, 2000)));
+        $this->log(sprintf('API %s response (%d): %s', $context, $status, $this->response_for_log($body)));
 
         if ($status < 200 || $status >= 300) {
             return array(
@@ -836,33 +836,69 @@ class Paylink_Api {
     }
 
     /**
-     * JSON-encode a payload for logging with sensitive keys redacted.
+     * JSON-encode a payload for logging with sensitive keys redacted, at any depth.
      *
-     * @param array $payload Payload.
+     * Secrets (signatures, tokens, the card token, the step-up page and its access token) keep
+     * only their first and last four characters. For an answer from GetPayIn the personal data
+     * of a customer (name, email, phone) is replaced as a whole.
+     *
+     * @param array $payload  Payload.
+     * @param bool  $personal Whether to hide the personal data of a customer too.
      * @return string
      */
-    private function redact_for_log($payload) {
+    private function redact_for_log($payload, $personal = false) {
         if (!is_array($payload)) {
             return '';
         }
 
-        $sensitive = array('signature', 'signature_v2', 'token', 'hash_token', 'public_token', 'authorization', 'card_token', 'access_token');
+        $encoded = wp_json_encode($this->redact_fields($payload, $personal));
+
+        return is_string($encoded) ? substr($encoded, 0, 4000) : '';
+    }
+
+    /**
+     * Redact the sensitive values of a payload, going into nested lists.
+     *
+     * @param array $payload  Payload.
+     * @param bool  $personal Whether to hide the personal data of a customer too.
+     * @return array
+     */
+    private function redact_fields(array $payload, $personal) {
+        $sensitive = array('signature', 'signature_v2', 'token', 'hash_token', 'public_token', 'authorization', 'card_token', 'access_token', 'step_up_url', 'authentication_transaction_id');
+        $private   = array('first_name', 'last_name', 'email', 'phone');
         $copy      = array();
 
         foreach ($payload as $key => $value) {
-            if (in_array(strtolower((string) $key), $sensitive, true) && is_string($value) && $value !== '') {
+            $name = strtolower((string) $key);
+
+            if (is_array($value)) {
+                $copy[$key] = $this->redact_fields($value, $personal);
+            } elseif (in_array($name, $sensitive, true) && is_string($value) && $value !== '') {
                 $length     = strlen($value);
                 $copy[$key] = $length <= 8
                     ? str_repeat('*', $length)
                     : substr($value, 0, 4) . str_repeat('*', $length - 8) . substr($value, -4);
-                continue;
+            } elseif ($personal && in_array($name, $private, true) && is_scalar($value) && (string) $value !== '') {
+                $copy[$key] = '[redacted]';
+            } else {
+                $copy[$key] = $value;
             }
-            $copy[$key] = $value;
         }
 
-        $encoded = wp_json_encode($copy);
+        return $copy;
+    }
 
-        return is_string($encoded) ? substr($encoded, 0, 4000) : '';
+    /**
+     * An answer body for the log: JSON is logged with its secrets and the customer's personal
+     * data hidden; anything else is cut short, as it is in an error message.
+     *
+     * @param string $body Response body.
+     * @return string
+     */
+    private function response_for_log($body) {
+        $decoded = $body !== '' ? json_decode($body, true) : null;
+
+        return is_array($decoded) ? $this->redact_for_log($decoded, true) : substr($body, 0, 300);
     }
 
     /**
