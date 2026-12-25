@@ -274,6 +274,34 @@ class CustomerLinkTest extends GatewayTestCase {
     }
 
     /**
+     * A refused update (anything but 404) sends the order with the billing details and makes no
+     * further request: the customer is not used with details GetPayIn did not take.
+     */
+    public function test_a_refused_customer_update_falls_back_to_the_billing_details() {
+        update_user_meta(42, $this->meta_key(), array('id' => self::CUSTOMER, 'fields' => array('first_name' => 'Ada', 'last_name' => 'Lovelace', 'email' => 'old@example.test', 'phone' => '+201000000000')));
+        $this->queue(422, array('success' => false, 'message' => 'invalid', 'errors' => array('email' => array('The email must be valid.'))));
+
+        $fields = $this->call($this->linked_gateway(), 'build_checkout_fields', array($this->order_of()));
+
+        $this->assertSame(array('PATCH /api/v2/integration/customers/' . self::CUSTOMER), $this->calls());
+        $this->assertArrayNotHasKey('customer_id', $fields['signed']);
+        $this->assertSame('ada@example.test', $fields['signed']['email']);
+    }
+
+    /**
+     * A found customer whose update is refused is not used either.
+     */
+    public function test_a_found_customer_whose_update_is_refused_is_not_used() {
+        $this->queue(200, array('success' => true, 'data' => array($this->record(array('email' => 'old@example.test')))));
+        $this->queue(500, array('success' => false));
+
+        $fields = $this->call($this->linked_gateway(), 'build_checkout_fields', array($this->order_of()));
+
+        $this->assertArrayNotHasKey('customer_id', $fields['signed']);
+        $this->assertSame('ada@example.test', $fields['signed']['email']);
+    }
+
+    /**
      * A customer deleted in GetPayIn (PATCH answers 404) is looked up again, and created when gone.
      */
     public function test_a_customer_deleted_in_getpayin_is_created_again() {

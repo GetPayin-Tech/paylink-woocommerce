@@ -71,6 +71,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **A customer update GetPayIn refuses leaves the order unlinked from that customer.**
+  When the update of a linked customer is refused, the order is sent with the billing
+  name and email instead of the customer id.
 - **A refused currency on an order sent as products is retried as an amount.** When
   GetPayIn refuses the currency of an order sent as products, the checkout is sent once
   more as a single amount, and the order's cached GetPayIn products are dropped so the

@@ -137,7 +137,7 @@ class Paylink_Customers {
         if ($cached !== null) {
             $id = $this->bring_up_to_date($user_id, $cached['id'], $cached['fields'], $fields);
 
-            if ($id !== '') {
+            if ($id !== null) {
                 return $id;
             }
         }
@@ -162,7 +162,9 @@ class Paylink_Customers {
      * @param string $id      GetPayIn customer id.
      * @param array  $known   Fields the customer is known to have.
      * @param array  $wanted  Fields the customer should have.
-     * @return string The id to use, or an empty string when the customer no longer exists.
+     * @return string|null The id to use, an empty string when GetPayIn refused the update (the
+     *                      order then goes out with its billing details), or null when the
+     *                      customer no longer exists.
      */
     private function bring_up_to_date($user_id, $id, array $known, array $wanted) {
         $changes = $this->changes($known, $wanted);
@@ -182,12 +184,12 @@ class Paylink_Customers {
         if (isset($result['status']) && (int) $result['status'] === 404) {
             $this->forget($user_id);
 
-            return '';
+            return null;
         }
 
         $this->log(sprintf('GetPayIn customer %s was not updated: %s', $id, $this->failure($result)), 'warning');
 
-        return $id;
+        return '';
     }
 
     /**
@@ -246,8 +248,9 @@ class Paylink_Customers {
         }
 
         $this->remember($user_id, $id, $known);
+        $result = $this->bring_up_to_date($user_id, $id, $known, $fields);
 
-        return $this->bring_up_to_date($user_id, $id, $known, $fields);
+        return $result === null ? '' : $result;
     }
 
     /**
