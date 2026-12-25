@@ -645,7 +645,7 @@ class Paylink_Api {
     }
 
     /**
-     * POST a checkout-creating request and normalise the checkout payload.
+     * POST a checkout-creating request and normalize the checkout payload.
      *
      * @param string      $endpoint        API path.
      * @param array       $signed          Ordered signed fields.
@@ -690,7 +690,7 @@ class Paylink_Api {
     }
 
     /**
-     * Turn a checkout HTTP response into the normalised checkout array.
+     * Turn a checkout HTTP response into the normalized checkout array.
      *
      * @param array|WP_Error $response Raw wp_remote_post response.
      * @param string         $id_key   invoice_id|mandate_id.
@@ -748,7 +748,7 @@ class Paylink_Api {
     }
 
     /**
-     * Normalise a plain JSON action/status response.
+     * Normalize a plain JSON action/status response.
      *
      * @param array|WP_Error $response Raw response.
      * @param string         $context Label for logging.

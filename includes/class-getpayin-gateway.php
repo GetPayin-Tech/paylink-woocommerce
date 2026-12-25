@@ -452,7 +452,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * rendered inside the `paylink_mode_panel` custom field above.
      *
      * `WC_Settings_API::get_field_value()` falls back to `validate_text_field` when
-     * a type-specific validator is not defined, which sanitises the posted value
+     * a type-specific validator is not defined, which sanitizes the posted value
      * the same way as a plain text field — exactly what we want for the tokens
      * and the yes/no testmode value.
      *
@@ -465,7 +465,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * Stricter sanitiser for `paylink_internal` fields. Strips tags entirely
+     * Stricter sanitizer for `paylink_internal` fields. Strips tags entirely
      * (vs. WC's default text validator which allows post-safe HTML) — appropriate
      * for tokens and the yes/no testmode flag.
      *
@@ -1145,7 +1145,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         ));
 
         // Use any future expiry date and any matching-length CVN/CVV.
-        // outcome_kind: 'approved' | 'declined' (for badge colour).
+        // outcome_kind: 'approved' | 'declined' (for badge color).
         $cards = array(
             array('brand' => __('Visa', 'paylink-woocommerce'),                 'number' => '4111 1111 1111 1111', 'cvn' => '123',  'outcome' => __('Approved', 'paylink-woocommerce'),                       'outcome_kind' => 'approved'),
             array('brand' => __('Visa', 'paylink-woocommerce'),                 'number' => '4000 0000 0000 0002', 'cvn' => '123',  'outcome' => __('Declined (do not honor)', 'paylink-woocommerce'),         'outcome_kind' => 'declined'),
@@ -2903,7 +2903,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     /**
      * Process webhook payment status update.
      *
-     * @param array $payload Normalised payload.
+     * @param array $payload Normalized payload.
      */
     private function process_webhook_payment($payload) {
         $invoice_id = $payload['invoice_id'];
@@ -3234,7 +3234,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * Normalise scalar fields so signature and request payload stay in sync.
+     * Normalize scalar fields so signature and request payload stay in sync.
      *
      * @param mixed $value Raw value.
      * @return string
@@ -3256,7 +3256,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * Normalise monetary value for signature generation.
+     * Normalize monetary value for signature generation.
      *
      * @param mixed  $amount   Order amount.
      * @param string $currency Currency code.

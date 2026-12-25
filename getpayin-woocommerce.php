@@ -55,7 +55,7 @@ function paylink_load_textdomain() {
 add_action('init', 'paylink_load_textdomain');
 
 /**
- * Normalise the WooCommerce API query parameter when the provider appends extra
+ * Normalize the WooCommerce API query parameter when the provider appends extra
  * query data directly to the wc-api value (e.g. `?wc-api=paylink_return?status=...`).
  */
 function paylink_normalize_wc_api_param() {

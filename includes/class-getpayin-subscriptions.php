@@ -115,7 +115,7 @@ class Paylink_Subscriptions {
 
         if (!$subscription instanceof WC_Subscription) {
             $gateway->log('Subscription order without a linked subscription; aborting.', 'error');
-            return $this->failure(__('Could not initialise the subscription. Please contact the store.', 'paylink-woocommerce'));
+            return $this->failure(__('Could not initialize the subscription. Please contact the store.', 'paylink-woocommerce'));
         }
 
         if (!$gateway->is_currency_supported($subscription->get_currency())) {
@@ -175,7 +175,7 @@ class Paylink_Subscriptions {
      *
      * @param bool               $handled    Whether already handled.
      * @param array              $payload    Verified webhook payload.
-     * @param array              $normalized Normalised invoice_id/status view.
+     * @param array              $normalized Normalized invoice_id/status view.
      * @param WC_Gateway_Paylink $gateway    Gateway instance.
      * @return bool
      */
@@ -597,7 +597,7 @@ class Paylink_Subscriptions {
     }
 
     /**
-     * Sanitise a scalar for the signed request.
+     * Sanitize a scalar for the signed request.
      *
      * @param mixed $value Raw value.
      * @return string
