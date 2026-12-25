@@ -107,6 +107,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **An order paid twice gets a note.** When a second GetPayIn invoice of an
   already paid order reports a payment or a hold, the order note names both
   invoices so one can be refunded or released.
+- **Signed values are trimmed the way GetPayIn trims them.** Besides spaces, invisible
+  characters such as a no-break space, a zero-width space, a byte order mark, the
+  left-to-right and right-to-left marks and an ideographic space are removed from both ends
+  before signing, so a name or address that carries one no longer fails verification.
 - **Stricter checks on payment notifications.** A notification that carries only the old
   `signature` is accepted only when its result fields have the shape GetPayIn sends, and
   is trusted for the invoice and its status, not for any extra field.

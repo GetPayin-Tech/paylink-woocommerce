@@ -1728,7 +1728,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 $order->get_order_number()
             )),
             'order_amount' => $this->normalize_amount($order->get_total(), $order->get_currency()),
-            'address'      => $this->normalize_field(trim($address_line_1 . ' ' . $address_line_2)),
+            'address'      => $this->normalize_field(Paylink_Signature::trim($address_line_1 . ' ' . $address_line_2)),
             'city'         => $this->normalize_field($order->get_billing_city()),
             'country'      => $this->normalize_field($order->get_billing_country()),
             'currency'     => $this->normalize_field($order->get_currency()),
@@ -1827,7 +1827,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * @return string
      */
     private function order_reference($order) {
-        $reference = trim((string) $order->get_order_number());
+        $reference = Paylink_Signature::trim((string) $order->get_order_number());
 
         return function_exists('mb_substr') ? mb_substr($reference, 0, 255) : substr($reference, 0, 255);
     }
@@ -1915,7 +1915,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * @return bool
      */
     private function reference_matches($order, $reference) {
-        $reference = trim((string) $reference);
+        $reference = Paylink_Signature::trim((string) $reference);
 
         if ($reference === '') {
             return true;
@@ -3099,7 +3099,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         }
 
         if (is_scalar($value)) {
-            return trim((string) $value);
+            return Paylink_Signature::trim((string) $value);
         }
 
         return '';

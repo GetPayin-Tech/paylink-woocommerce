@@ -43,6 +43,13 @@ class Paylink_Signature {
     const CORE_FIELDS = array('success', 'invoice_id', 'invoice_status', 'message');
 
     /**
+     * The invisible characters GetPayIn trims beside whitespace from every value it receives.
+     *
+     * @var string
+     */
+    const INVISIBLE_CHARACTERS = '\x{0009}\x{0020}\x{00A0}\x{00AD}\x{034F}\x{061C}\x{115F}\x{1160}\x{17B4}\x{17B5}\x{180E}\x{2000}\x{2001}\x{2002}\x{2003}\x{2004}\x{2005}\x{2006}\x{2007}\x{2008}\x{2009}\x{200A}\x{200B}\x{200C}\x{200D}\x{200E}\x{200F}\x{202F}\x{205F}\x{2060}\x{2061}\x{2062}\x{2063}\x{2064}\x{2065}\x{206A}\x{206B}\x{206C}\x{206D}\x{206E}\x{206F}\x{3000}\x{2800}\x{3164}\x{FEFF}\x{FFA0}\x{1D159}\x{1D173}\x{1D174}\x{1D175}\x{1D176}\x{1D177}\x{1D178}\x{1D179}\x{1D17A}\x{E0020}';
+
+    /**
      * The values `invoice_status` takes: the invoice's paid status, or its authorization status
      * in capitals while it is unpaid. No value is the start of another, so where the status ends
      * and the message begins is fixed.
@@ -109,6 +116,24 @@ class Paylink_Signature {
     }
 
     /**
+     * Trim a value exactly as GetPayIn does: whitespace (`\s`), the invisible characters (no-break space, the left-to-right and right-to-left marks,
+     * the Arabic letter mark, zero-width space, byte order mark, ideographic space and the
+     * rest), and the default trim characters, at both ends and unicode aware. A value that is
+     * only such characters becomes the empty string. A value that is not valid UTF-8 is trimmed
+     * as plain `trim` does.
+     *
+     * @param string $value Value.
+     * @return string
+     */
+    public static function trim($value) {
+        $value      = (string) $value;
+        $whitespace = '[\\s' . self::INVISIBLE_CHARACTERS . " \n\r\t\v\0" . ']';
+        $trimmed    = preg_replace('~^' . $whitespace . '+|' . $whitespace . '(?<!' . $whitespace . $whitespace . ')' . $whitespace . '*+$~u', '', $value);
+
+        return $trimmed === null ? trim($value) : $trimmed;
+    }
+
+    /**
      * Stringify and trim every value, as GetPayIn does with every value it receives before it
      * verifies a signature.
      *
@@ -119,7 +144,7 @@ class Paylink_Signature {
         $clean = array();
 
         foreach ($fields as $name => $value) {
-            $clean[(string) $name] = trim(self::stringify($value));
+            $clean[(string) $name] = self::trim(self::stringify($value));
         }
 
         return $clean;

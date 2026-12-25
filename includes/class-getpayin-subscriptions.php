@@ -601,7 +601,7 @@ class Paylink_Subscriptions {
      * @return string
      */
     private function clean($value) {
-        return is_scalar($value) ? trim((string) $value) : '';
+        return is_scalar($value) ? Paylink_Signature::trim((string) $value) : '';
     }
 
     /**

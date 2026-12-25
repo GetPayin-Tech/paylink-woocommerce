@@ -204,7 +204,7 @@ trait Paylink_Saved_Cards {
         $fields = array();
 
         foreach (array('invoice_id', 'step_up_url', 'access_token', 'authentication_transaction_id') as $name) {
-            $fields[$name] = isset($data[$name]) && is_scalar($data[$name]) ? trim((string) $data[$name]) : '';
+            $fields[$name] = isset($data[$name]) && is_scalar($data[$name]) ? Paylink_Signature::trim((string) $data[$name]) : '';
         }
 
         if (in_array('', $fields, true) || strtolower((string) wp_parse_url($fields['step_up_url'], PHP_URL_SCHEME)) !== 'https') {
