@@ -32,6 +32,9 @@ function paylink_test_reset() {
         'filters'   => array(),
         'refunds'   => array(),
         'user_meta' => array(),
+        'post_meta' => array(),
+        'products'  => array(),
+        'attachments' => array(),
     );
 }
 
@@ -303,4 +306,97 @@ function delete_user_meta($user_id, $key) {
     unset($GLOBALS['paylink_test']['user_meta'][$user_id][$key]);
 
     return true;
+}
+
+function get_post_meta($post_id, $key, $single = false) {
+    return isset($GLOBALS['paylink_test']['post_meta'][$post_id][$key]) ? $GLOBALS['paylink_test']['post_meta'][$post_id][$key] : '';
+}
+
+function update_post_meta($post_id, $key, $value) {
+    $GLOBALS['paylink_test']['post_meta'][$post_id][$key] = $value;
+
+    return true;
+}
+
+function delete_post_meta($post_id, $key) {
+    unset($GLOBALS['paylink_test']['post_meta'][$post_id][$key]);
+
+    return true;
+}
+
+function wp_get_attachment_url($attachment_id) {
+    return isset($GLOBALS['paylink_test']['attachments'][$attachment_id]) ? $GLOBALS['paylink_test']['attachments'][$attachment_id] : false;
+}
+
+function wc_get_product($product_id) {
+    return isset($GLOBALS['paylink_test']['products'][$product_id]) ? $GLOBALS['paylink_test']['products'][$product_id] : false;
+}
+
+/**
+ * Fake product or variation.
+ */
+class WC_Product {
+    public $id;
+    public $name;
+    public $image_id    = 0;
+    public $gallery_ids = array();
+    public $parent_id   = 0;
+
+    public function __construct($id = 1, $name = 'Coffee beans') {
+        $this->id   = $id;
+        $this->name = $name;
+    }
+
+    public function get_id() {
+        return $this->id;
+    }
+
+    public function get_name() {
+        return $this->name;
+    }
+
+    public function get_image_id() {
+        return $this->image_id;
+    }
+
+    public function get_gallery_image_ids() {
+        return $this->gallery_ids;
+    }
+
+    public function get_parent_id() {
+        return $this->parent_id;
+    }
+}
+
+/**
+ * Fake order line.
+ */
+class WC_Order_Item_Product {
+    public $product;
+    public $quantity;
+    public $subtotal;
+    public $name;
+
+    public function __construct($product, $quantity, $subtotal, $name = 'Line name') {
+        $this->product  = $product;
+        $this->quantity = $quantity;
+        $this->subtotal = $subtotal;
+        $this->name     = $name;
+    }
+
+    public function get_product() {
+        return $this->product;
+    }
+
+    public function get_quantity() {
+        return $this->quantity;
+    }
+
+    public function get_subtotal() {
+        return $this->subtotal;
+    }
+
+    public function get_name() {
+        return $this->name;
+    }
 }

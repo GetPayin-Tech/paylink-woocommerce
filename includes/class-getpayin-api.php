@@ -56,6 +56,14 @@ class Paylink_Api {
     const OPERATION_CUSTOMERS_UPDATE = 'integration.v2.customers.update';
 
     /**
+     * Product endpoints (version 2 signature only), with the operation name each one signs.
+     */
+    const PRODUCTS_ENDPOINT          = '/api/v2/integration/products';
+    const OPERATION_PRODUCTS_INDEX   = 'integration.v2.products.index';
+    const OPERATION_PRODUCTS_STORE   = 'integration.v2.products.store';
+    const OPERATION_PRODUCTS_UPDATE  = 'integration.v2.products.update';
+
+    /**
      * Resolved API base URL (no trailing slash).
      *
      * @var string
@@ -284,6 +292,64 @@ class Paylink_Api {
             self::OPERATION_CUSTOMERS_UPDATE,
             array_merge($fields, array('customer' => $customer_id)),
             array('customer')
+        );
+    }
+
+    /**
+     * Look a product up by the store's own reference (`products.index`, exact match).
+     *
+     * @param string $external_reference The reference the product was created with.
+     * @return array { @type bool $ok, @type array $data (list of products), @type string $error }
+     */
+    public function find_products($external_reference) {
+        return $this->request_v2(
+            'GET',
+            self::PRODUCTS_ENDPOINT,
+            self::OPERATION_PRODUCTS_INDEX,
+            array('page' => '1', 'external_reference' => (string) $external_reference)
+        );
+    }
+
+    /**
+     * Create a product (`products.store`). The price is an integer in minor units and `images`
+     * is a list of up to eight https URLs. The Idempotency-Key makes a repeat of the same
+     * request return the first product.
+     *
+     * @param array  $fields          Product fields: name, price, currency, images, external_reference.
+     * @param string $idempotency_key Idempotency-Key header value, at most 64 characters.
+     * @return array { @type bool $ok, @type array $data (the product), @type string $error, @type array $errors }
+     */
+    public function create_product(array $fields, $idempotency_key) {
+        return $this->request_v2(
+            'POST',
+            self::PRODUCTS_ENDPOINT,
+            self::OPERATION_PRODUCTS_STORE,
+            $fields,
+            array(),
+            array('Idempotency-Key' => (string) $idempotency_key),
+            array('price')
+        );
+    }
+
+    /**
+     * Change some fields of a product (`products.update`). The id of the product is signed as
+     * `product` and travels in the URL. An empty `images` list clears the images.
+     *
+     * @param string $product_id GetPayIn product id.
+     * @param array  $fields     The fields to change.
+     * @return array { @type bool $ok, @type array $data (the product), @type string $error, @type array $errors }
+     */
+    public function update_product($product_id, array $fields) {
+        $product_id = (string) $product_id;
+
+        return $this->request_v2(
+            'PATCH',
+            self::PRODUCTS_ENDPOINT . '/' . rawurlencode($product_id),
+            self::OPERATION_PRODUCTS_UPDATE,
+            array_merge($fields, array('product' => $product_id)),
+            array('product'),
+            array(),
+            array('price')
         );
     }
 

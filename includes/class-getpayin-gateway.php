@@ -123,6 +123,13 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     public $link_customers;
 
     /**
+     * Whether the order lines are synced to GetPayIn products and sent as `items`.
+     *
+     * @var bool
+     */
+    public $send_products;
+
+    /**
      * Lazily-built API client.
      *
      * @var Paylink_Api|null
@@ -135,6 +142,13 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * @var Paylink_Customers|null
      */
     private $customers = null;
+
+    /**
+     * Lazily-built product sync.
+     *
+     * @var Paylink_Products|null
+     */
+    private $products = null;
 
     /**
      * Constructor.
@@ -180,6 +194,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         $this->iframe_enabled       = $this->get_option('iframe_enabled') === 'yes';
         $this->send_own_urls        = $this->get_option('send_own_urls', 'yes') === 'yes';
         $this->link_customers       = $this->get_option('link_customers') === 'yes';
+        $this->send_products        = $this->get_option('send_products') === 'yes';
 
         add_action('woocommerce_update_options_payment_gateways_' . $this->id, array($this, 'process_admin_options'));
         add_action('woocommerce_api_paylink_webhook', array($this, 'handle_webhook'));
@@ -217,6 +232,19 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         }
 
         return $this->customers;
+    }
+
+    /**
+     * Lazily build the product sync bound to the active environment.
+     *
+     * @return Paylink_Products
+     */
+    private function products() {
+        if ($this->products === null) {
+            $this->products = new Paylink_Products($this->api(), substr(hash('sha256', (string) $this->public_token), 0, 10), array($this, 'log'));
+        }
+
+        return $this->products;
     }
 
     /**
@@ -330,6 +358,14 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 'label'       => __('Link orders to GetPayIn customers', 'paylink-woocommerce'),
                 'default'     => 'no',
                 'description' => __('For a logged-in customer, the plugin finds or creates the matching customer in GetPayIn and sends its id with the order, so their payments are kept together. Guests, and names GetPayIn does not accept (letters and spaces only), are sent as before.', 'paylink-woocommerce'),
+                'desc_tip'    => true,
+            ),
+            'send_products' => array(
+                'title'       => __('Products', 'paylink-woocommerce'),
+                'type'        => 'checkbox',
+                'label'       => __('Send order lines as GetPayIn products', 'paylink-woocommerce'),
+                'default'     => 'no',
+                'description' => __('Saves each product in the order as a product in GetPayIn and sends the order as those products and quantities, so GetPayIn can report on them. Used only when the lines add up to the order total exactly; an order with shipping, fees, coupons or tax on top is sent as a single amount, as before.', 'paylink-woocommerce'),
                 'desc_tip'    => true,
             ),
             'hosted_features_note' => array(
@@ -1628,7 +1664,9 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      *
      * With Link orders to GetPayIn customers on, a logged-in shopper's order sends `customer_id`
      * (after `webhook_url`, where GetPayIn signs it) in place of first_name, last_name and
-     * email. `$plain` builds the request without it, for the retry after GetPayIn refused it.
+     * email. With Send order lines as GetPayIn products on, an order whose lines add up to its
+     * total sends `items` (last, after `customer_id`) in place of order_title and order_amount.
+     * `$plain` builds the request without either, for the retry after GetPayIn refused one.
      *
      * @param WC_Order $order Order instance.
      * @param bool     $plain Whether to leave out what links the order to GetPayIn records.
@@ -1664,6 +1702,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         if ($customer_id !== '') {
             unset($signed['first_name'], $signed['last_name'], $signed['email']);
             $signed['customer_id'] = $customer_id;
+        }
+
+        $items = $this->send_products && !$plain ? $this->products()->items_for_order($order) : null;
+        if ($items !== null) {
+            unset($signed['order_title'], $signed['order_amount']);
+            $signed['items'] = $items;
         }
 
         $unsigned = array(

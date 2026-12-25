@@ -1,0 +1,396 @@
+<?php
+/**
+ * Order lines are synced to GetPayIn products and sent as items only when they are exact.
+ *
+ * @package GetPayIn_WooCommerce
+ */
+
+/**
+ * The product link of the checkout request.
+ */
+class ProductSyncTest extends GatewayTestCase {
+
+    /**
+     * The gateway with the setting on.
+     *
+     * @param bool $enabled Whether Send order lines as GetPayIn products is on.
+     * @return WC_Gateway_Paylink
+     */
+    private function product_gateway($enabled = true) {
+        $gateway                = $this->gateway();
+        $gateway->send_products = $enabled;
+        $gateway->send_own_urls = false;
+
+        return $gateway;
+    }
+
+    /**
+     * An order with the given lines, its total the sum of their prices unless given.
+     *
+     * @param array       $lines Each: array( WC_Product, quantity, line subtotal ).
+     * @param string|null $total Order total, or null for the sum of the lines.
+     * @return WC_Order
+     */
+    private function order_with(array $lines, $total = null) {
+        $order = new WC_Order(7);
+        $sum   = 0;
+
+        foreach ($lines as $line) {
+            $order->items[] = new WC_Order_Item_Product($line[0], $line[1], $line[2]);
+            $sum           += (float) $line[2];
+        }
+
+        $order->total = $total === null ? number_format($sum, 2, '.', '') : $total;
+
+        return $order;
+    }
+
+    /**
+     * A queued API answer.
+     *
+     * @param int   $code HTTP status.
+     * @param array $body Decoded JSON body.
+     * @return void
+     */
+    private function queue($code, array $body) {
+        $GLOBALS['paylink_test']['http_next'][] = array('code' => $code, 'body' => json_encode($body));
+    }
+
+    /**
+     * A product record as GetPayIn returns it.
+     *
+     * @param string $id       Id.
+     * @param int    $price    Price in minor units.
+     * @param int    $wc_id    WooCommerce id.
+     * @param array  $override Fields that differ.
+     * @return array
+     */
+    private function record($id, $price, $wc_id, array $override = array()) {
+        return array_merge(array('id' => $id, 'name' => 'Coffee beans', 'price' => $price, 'currency' => 'EGP', 'images' => array(), 'external_reference' => 'wc_product_' . $wc_id), $override);
+    }
+
+    /**
+     * Requests recorded so far, as method and path.
+     *
+     * @return string[]
+     */
+    private function calls() {
+        return array_map(static function ($call) {
+            return $call['method'] . ' ' . parse_url($call['url'], PHP_URL_PATH);
+        }, $GLOBALS['paylink_test']['http']);
+    }
+
+    /**
+     * Cache key of the test environment.
+     *
+     * @return string
+     */
+    private function meta_key() {
+        return Paylink_Products::META_PREFIX . substr(hash('sha256', 'test-public-token'), 0, 10);
+    }
+
+    /**
+     * With the setting off nothing changes: no request, the title and amount go out.
+     */
+    public function test_the_setting_is_off_by_default() {
+        $order  = $this->order_with(array(array(new WC_Product(15), 1, '100.00')));
+        $fields = $this->call($this->product_gateway(false), 'build_checkout_fields', array($order));
+
+        $this->assertSame(array(), $GLOBALS['paylink_test']['http']);
+        $this->assertSame('100.00', $fields['signed']['order_amount']);
+        $this->assertArrayNotHasKey('items', $fields['signed']);
+    }
+
+    /**
+     * A new product is looked up and created in minor units, in the order currency, with its
+     * https images only, and sent as the last signed field in place of title and amount.
+     */
+    public function test_a_line_is_created_as_a_product_and_sent_as_items() {
+        $GLOBALS['paylink_test']['attachments'] = array(31 => 'https://cdn.shop.test/a.png', 32 => 'http://cdn.shop.test/insecure.png', 33 => 'https://cdn.shop.test/c.png');
+        $product              = new WC_Product(15, 'Coffee beans');
+        $product->image_id    = 31;
+        $product->gallery_ids = array(32, 33, 31);
+
+        $this->queue(200, array('success' => true, 'data' => array()));
+        $this->queue(201, array('success' => true, 'data' => $this->record('prod_a', 12345, 15)));
+
+        $order  = $this->order_with(array(array($product, 2, '246.90')));
+        $fields = $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
+
+        $this->assertSame(array('GET /api/v2/integration/products', 'POST /api/v2/integration/products'), $this->calls());
+        $this->assertSame(array(array('product_id' => 'prod_a', 'quantity' => 2)), $fields['signed']['items']);
+        $this->assertSame('items', array_key_last($fields['signed']));
+        $this->assertArrayNotHasKey('order_title', $fields['signed']);
+        $this->assertArrayNotHasKey('order_amount', $fields['signed']);
+        $this->assertSame('EGP', $fields['signed']['currency']);
+
+        $body = json_decode($GLOBALS['paylink_test']['http'][1]['args']['body'], true);
+
+        $this->assertSame(12345, $body['price']);
+        $this->assertSame('EGP', $body['currency']);
+        $this->assertSame('wc_product_15', $body['external_reference']);
+        $this->assertSame(array('https://cdn.shop.test/a.png', 'https://cdn.shop.test/c.png'), $body['images']);
+        $this->assertLessThanOrEqual(64, strlen($GLOBALS['paylink_test']['http'][1]['args']['headers']['Idempotency-Key']));
+    }
+
+    /**
+     * Prices go out as integer minor units: 123.45 is 12345 and 0.10 is 10.
+     */
+    public function test_prices_are_sent_in_minor_units() {
+        $this->queue(200, array('data' => array()));
+        $this->queue(201, array('data' => $this->record('prod_a', 12345, 15)));
+        $this->queue(200, array('data' => array()));
+        $this->queue(201, array('data' => $this->record('prod_b', 10, 16)));
+
+        $order = $this->order_with(array(array(new WC_Product(15), 1, '123.45'), array(new WC_Product(16, 'Tea'), 1, '0.10')));
+        $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
+
+        $this->assertSame(12345, json_decode($GLOBALS['paylink_test']['http'][1]['args']['body'], true)['price']);
+        $this->assertSame(10, json_decode($GLOBALS['paylink_test']['http'][3]['args']['body'], true)['price']);
+    }
+
+    /**
+     * A zero-decimal currency sends the amount as it is.
+     */
+    public function test_a_zero_decimal_currency_sends_whole_units() {
+        $this->queue(200, array('data' => array()));
+        $this->queue(201, array('data' => $this->record('prod_a', 1500, 15, array('currency' => 'JPY'))));
+
+        $order           = $this->order_with(array(array(new WC_Product(15), 1, '1500')), '1500');
+        $order->currency = 'JPY';
+        $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
+
+        $this->assertSame(1500, json_decode($GLOBALS['paylink_test']['http'][1]['args']['body'], true)['price']);
+    }
+
+    /**
+     * The unit price is the line's price per piece.
+     */
+    public function test_the_unit_price_is_the_line_price_per_piece() {
+        $this->queue(200, array('data' => array()));
+        $this->queue(201, array('data' => $this->record('prod_a', 333, 15)));
+
+        $order = $this->order_with(array(array(new WC_Product(15), 3, '9.99')));
+        $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
+
+        $this->assertSame(333, json_decode($GLOBALS['paylink_test']['http'][1]['args']['body'], true)['price']);
+    }
+
+    /**
+     * A product synced earlier and unchanged costs no request.
+     */
+    public function test_a_cached_unchanged_product_makes_no_request() {
+        update_post_meta(15, $this->meta_key(), array('id' => 'prod_a', 'fields' => array('name' => 'Coffee beans', 'price' => '10000', 'currency' => 'EGP', 'images' => array())));
+
+        $order  = $this->order_with(array(array(new WC_Product(15), 1, '100.00')));
+        $fields = $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
+
+        $this->assertSame(array(), $GLOBALS['paylink_test']['http']);
+        $this->assertSame('prod_a', $fields['signed']['items'][0]['product_id']);
+    }
+
+    /**
+     * A changed price is sent with PATCH, and only that field.
+     */
+    public function test_a_changed_price_is_patched() {
+        update_post_meta(15, $this->meta_key(), array('id' => 'prod_a', 'fields' => array('name' => 'Coffee beans', 'price' => '9000', 'currency' => 'EGP', 'images' => array())));
+        $this->queue(200, array('data' => $this->record('prod_a', 10000, 15)));
+
+        $order = $this->order_with(array(array(new WC_Product(15), 1, '100.00')));
+        $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
+
+        $sent = $GLOBALS['paylink_test']['http'][0];
+        $body = json_decode($sent['args']['body'], true);
+
+        $this->assertSame('PATCH', $sent['method']);
+        $this->assertSame(10000, $body['price']);
+        $this->assertArrayNotHasKey('name', $body);
+        $this->assertSame('10000', get_post_meta(15, $this->meta_key(), true)['fields']['price']);
+    }
+
+    /**
+     * Images that were removed are cleared with an empty list.
+     */
+    public function test_removed_images_are_cleared_with_an_empty_list() {
+        update_post_meta(15, $this->meta_key(), array('id' => 'prod_a', 'fields' => array('name' => 'Coffee beans', 'price' => '10000', 'currency' => 'EGP', 'images' => array('https://cdn.shop.test/a.png'))));
+        $this->queue(200, array('data' => $this->record('prod_a', 10000, 15)));
+
+        $order = $this->order_with(array(array(new WC_Product(15), 1, '100.00')));
+        $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
+
+        $this->assertSame(array(), json_decode($GLOBALS['paylink_test']['http'][0]['args']['body'], true)['images']);
+    }
+
+    /**
+     * A lost cache is rebuilt from the lookup: the product is not created a second time.
+     */
+    public function test_a_lost_cache_finds_the_product_by_reference() {
+        $this->queue(200, array('data' => array($this->record('prod_a', 10000, 15))));
+
+        $order  = $this->order_with(array(array(new WC_Product(15), 1, '100.00')));
+        $fields = $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
+
+        $this->assertSame(array('GET /api/v2/integration/products'), $this->calls());
+        $this->assertSame('prod_a', $fields['signed']['items'][0]['product_id']);
+    }
+
+    /**
+     * Shipping, a fee, a coupon or tax make the total differ, so the title and amount go out.
+     */
+    public function test_a_total_that_differs_from_the_lines_falls_back_without_a_request() {
+        $order  = $this->order_with(array(array(new WC_Product(15), 1, '100.00')), '110.00');
+        $fields = $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
+
+        $this->assertSame(array(), $GLOBALS['paylink_test']['http']);
+        $this->assertSame('110.00', $fields['signed']['order_amount']);
+        $this->assertSame('Order #7', $fields['signed']['order_title']);
+        $this->assertArrayNotHasKey('items', $fields['signed']);
+    }
+
+    /**
+     * A line price with no exact unit price falls back.
+     *
+     * @dataProvider inexact_lines
+     * @param mixed  $quantity Quantity.
+     * @param string $subtotal Line subtotal.
+     */
+    public function test_a_line_without_an_exact_unit_price_falls_back($quantity, $subtotal) {
+        $order  = $this->order_with(array(array(new WC_Product(15), $quantity, $subtotal)));
+        $fields = $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
+
+        $this->assertSame(array(), $GLOBALS['paylink_test']['http']);
+        $this->assertArrayNotHasKey('items', $fields['signed']);
+    }
+
+    /**
+     * Lines that cannot be items.
+     *
+     * @return array
+     */
+    public function inexact_lines() {
+        return array(
+            'a fractional quantity'      => array(1.5, '15.00'),
+            'a price not divisible'      => array(3, '10.00'),
+            'three decimals'             => array(1, '10.005'),
+            'a zero quantity'            => array(0, '0.00'),
+            'more than the allowed'      => array(10001, '10001.00'),
+        );
+    }
+
+    /**
+     * An order without lines, or a line whose product is gone, falls back.
+     */
+    public function test_a_missing_product_or_no_lines_falls_back() {
+        $gone              = $this->order_with(array(array(false, 1, '100.00')));
+        $none              = new WC_Order(8);
+        $gateway           = $this->product_gateway();
+
+        $this->assertArrayNotHasKey('items', $this->call($gateway, 'build_checkout_fields', array($gone))['signed']);
+        $this->assertArrayNotHasKey('items', $this->call($gateway, 'build_checkout_fields', array($none))['signed']);
+        $this->assertSame(array(), $GLOBALS['paylink_test']['http']);
+    }
+
+    /**
+     * More than fifty distinct lines fall back.
+     */
+    public function test_more_than_fifty_lines_fall_back() {
+        $lines = array();
+        for ($i = 1; $i <= 51; $i++) {
+            $lines[] = array(new WC_Product($i), 1, '1.00');
+        }
+
+        $fields = $this->call($this->product_gateway(), 'build_checkout_fields', array($this->order_with($lines)));
+
+        $this->assertArrayNotHasKey('items', $fields['signed']);
+        $this->assertSame(array(), $GLOBALS['paylink_test']['http']);
+    }
+
+    /**
+     * Two lines of one product at one price are one item; at two prices the order falls back.
+     */
+    public function test_lines_of_one_product_are_merged_when_the_price_agrees() {
+        $this->queue(200, array('data' => array()));
+        $this->queue(201, array('data' => $this->record('prod_a', 5000, 15)));
+
+        $product = new WC_Product(15);
+        $same    = $this->order_with(array(array($product, 1, '50.00'), array($product, 2, '100.00')));
+        $fields  = $this->call($this->product_gateway(), 'build_checkout_fields', array($same));
+
+        $this->assertSame(array(array('product_id' => 'prod_a', 'quantity' => 3)), $fields['signed']['items']);
+
+        paylink_test_reset();
+
+        $different = $this->order_with(array(array($product, 1, '50.00'), array($product, 1, '60.00')));
+
+        $this->assertArrayNotHasKey('items', $this->call($this->product_gateway(), 'build_checkout_fields', array($different))['signed']);
+    }
+
+    /**
+     * A failed sync never blocks the checkout: the title and amount go out.
+     *
+     * @dataProvider failed_syncs
+     * @param array $answers Queued answers as array( code, body ).
+     */
+    public function test_a_failed_sync_falls_back_silently(array $answers) {
+        foreach ($answers as $answer) {
+            $GLOBALS['paylink_test']['http_next'][] = array('code' => $answer[0], 'body' => json_encode($answer[1]));
+        }
+
+        $order  = $this->order_with(array(array(new WC_Product(15), 1, '100.00')));
+        $fields = $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
+
+        $this->assertSame('100.00', $fields['signed']['order_amount']);
+        $this->assertArrayNotHasKey('items', $fields['signed']);
+    }
+
+    /**
+     * Ways the sync can fail.
+     *
+     * @return array
+     */
+    public function failed_syncs() {
+        return array(
+            'lookup fails'  => array(array(array(500, array()))),
+            'create refused' => array(array(array(200, array('data' => array())), array(422, array('errors' => array('currency' => array('The selected currency is invalid.')))))),
+            'create without an id' => array(array(array(200, array('data' => array())), array(201, array('data' => array())))),
+        );
+    }
+
+    /**
+     * When GetPayIn refuses the items on init, the checkout is sent again with the title and amount.
+     */
+    public function test_refused_items_are_retried_with_the_title_and_amount() {
+        update_post_meta(15, $this->meta_key(), array('id' => 'gone', 'fields' => array('name' => 'Coffee beans', 'price' => '10000', 'currency' => 'EGP', 'images' => array())));
+        $this->queue(422, array('message' => 'invalid', 'errors' => array('items.0.product_id' => array('Product not found for this integration.'))));
+        $this->queue(200, array('data' => array('checkout_url' => 'https://pay.example.test/c/1', 'invoice_id' => 55, 'expires_at' => 'x')));
+
+        $order = $this->order_with(array(array(new WC_Product(15), 1, '100.00')));
+        $GLOBALS['paylink_test']['orders'][] = $order;
+
+        $result = $this->product_gateway()->process_payment(7);
+
+        $this->assertSame('success', $result['result']);
+        $this->assertStringContainsString('name="items[0][product_id]"', $GLOBALS['paylink_test']['http'][0]['args']['body']);
+        $this->assertStringNotContainsString('name="order_amount"', $GLOBALS['paylink_test']['http'][0]['args']['body']);
+        $this->assertStringContainsString('name="order_amount"', $GLOBALS['paylink_test']['http'][1]['args']['body']);
+        $this->assertStringNotContainsString('items[', $GLOBALS['paylink_test']['http'][1]['args']['body']);
+    }
+
+    /**
+     * Customer and items together: customer_id first, items last.
+     */
+    public function test_customer_id_comes_before_items() {
+        $gateway                 = $this->product_gateway();
+        $gateway->link_customers = true;
+
+        update_user_meta(42, Paylink_Customers::META_PREFIX . substr(hash('sha256', 'test-public-token'), 0, 10), array('id' => 'cust_1', 'fields' => array('first_name' => 'Ada', 'last_name' => 'Lovelace', 'email' => 'ada@example.test')));
+        update_post_meta(15, $this->meta_key(), array('id' => 'prod_a', 'fields' => array('name' => 'Coffee beans', 'price' => '10000', 'currency' => 'EGP', 'images' => array())));
+
+        $order              = $this->order_with(array(array(new WC_Product(15), 1, '100.00')));
+        $order->customer_id = 42;
+        $order->billing['first_name'] = 'Ada';
+        $fields             = $this->call($gateway, 'build_checkout_fields', array($order));
+
+        $this->assertSame(array('address', 'city', 'country', 'currency', 'customer_id', 'items'), array_keys($fields['signed']));
+    }
+}

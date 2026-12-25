@@ -21,5 +21,7 @@ require_once __DIR__ . '/Support/GatewayTestCase.php';
 require_once dirname(__DIR__) . '/includes/class-getpayin-signature.php';
 require_once dirname(__DIR__) . '/includes/class-getpayin-api.php';
 require_once dirname(__DIR__) . '/includes/class-getpayin-customers.php';
+require_once dirname(__DIR__) . '/includes/class-getpayin-money.php';
+require_once dirname(__DIR__) . '/includes/class-getpayin-products.php';
 require_once dirname(__DIR__) . '/includes/class-getpayin-gateway.php';
 require_once dirname(__DIR__) . '/includes/class-getpayin-subscriptions.php';

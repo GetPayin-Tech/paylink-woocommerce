@@ -141,6 +141,11 @@ class WC_Order {
     );
 
     public $customer_id = 0;
+    public $items       = array();
+
+    public function get_items() {
+        return $this->items;
+    }
 
     public function get_customer_id() {
         return $this->customer_id;
