@@ -71,6 +71,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **A product price changed in GetPayIn is not charged.** Before an order is sent as
+  products, each product is fetched from GetPayIn and its price and currency compared
+  with the order's. A difference is corrected, and when it cannot be corrected or the
+  product cannot be checked, the order is sent as a single amount.
 - **Customer, product and mandate lookups are signed correctly.** The query string of
   these requests is now percent-encoded, so the signature keeps its `+`, `/` and trailing
   `=` instead of being altered on the way.

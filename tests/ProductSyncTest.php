@@ -177,35 +177,85 @@ class ProductSyncTest extends GatewayTestCase {
     }
 
     /**
-     * A product synced earlier and unchanged costs no request.
+     * A product synced earlier is fetched before every checkout; when its price and currency
+     * are what the order needs, nothing else is sent.
      */
-    public function test_a_cached_unchanged_product_makes_no_request() {
+    public function test_a_cached_product_is_checked_and_sent_unchanged_when_it_matches() {
         update_post_meta(15, $this->meta_key(), array('id' => 'prod_a', 'fields' => array('name' => 'Coffee beans', 'price' => '10000', 'currency' => 'EGP', 'images' => array())));
+        $this->queue(200, array('data' => $this->record('prod_a', 10000, 15)));
 
         $order  = $this->order_with(array(array(new WC_Product(15), 1, '100.00')));
         $fields = $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
 
-        $this->assertSame(array(), $GLOBALS['paylink_test']['http']);
+        $this->assertSame(array('GET /api/v2/integration/products/prod_a'), $this->calls());
         $this->assertSame('prod_a', $fields['signed']['items'][0]['product_id']);
     }
 
     /**
-     * A changed price is sent with PATCH, and only that field.
+     * A price changed in the GetPayIn panel is put back before the checkout, although the local
+     * cache still holds the order's price.
      */
-    public function test_a_changed_price_is_patched() {
-        update_post_meta(15, $this->meta_key(), array('id' => 'prod_a', 'fields' => array('name' => 'Coffee beans', 'price' => '9000', 'currency' => 'EGP', 'images' => array())));
+    public function test_a_price_changed_in_getpayin_is_patched_back() {
+        update_post_meta(15, $this->meta_key(), array('id' => 'prod_a', 'fields' => array('name' => 'Coffee beans', 'price' => '10000', 'currency' => 'EGP', 'images' => array())));
+        $this->queue(200, array('data' => $this->record('prod_a', 5000, 15)));
         $this->queue(200, array('data' => $this->record('prod_a', 10000, 15)));
 
-        $order = $this->order_with(array(array(new WC_Product(15), 1, '100.00')));
-        $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
+        $order  = $this->order_with(array(array(new WC_Product(15), 1, '100.00')));
+        $fields = $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
 
-        $sent = $GLOBALS['paylink_test']['http'][0];
-        $body = json_decode($sent['args']['body'], true);
+        $body = json_decode($GLOBALS['paylink_test']['http'][1]['args']['body'], true);
 
-        $this->assertSame('PATCH', $sent['method']);
+        $this->assertSame(array('GET /api/v2/integration/products/prod_a', 'PATCH /api/v2/integration/products/prod_a'), $this->calls());
         $this->assertSame(10000, $body['price']);
         $this->assertArrayNotHasKey('name', $body);
-        $this->assertSame('10000', get_post_meta(15, $this->meta_key(), true)['fields']['price']);
+        $this->assertSame('prod_a', $fields['signed']['items'][0]['product_id']);
+    }
+
+    /**
+     * A currency changed in the GetPayIn panel that cannot be put back sends the order with its
+     * title and amount.
+     */
+    public function test_a_changed_currency_that_cannot_be_put_back_falls_back_to_the_amount() {
+        update_post_meta(15, $this->meta_key(), array('id' => 'prod_a', 'fields' => array('name' => 'Coffee beans', 'price' => '10000', 'currency' => 'EGP', 'images' => array())));
+        $this->queue(200, array('data' => $this->record('prod_a', 10000, 15, array('currency' => 'USD'))));
+        $this->queue(422, array('errors' => array('currency' => array('The selected currency is invalid.'))));
+
+        $order  = $this->order_with(array(array(new WC_Product(15), 1, '100.00')));
+        $fields = $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
+
+        $this->assertSame('100.00', $fields['signed']['order_amount']);
+        $this->assertArrayNotHasKey('items', $fields['signed']);
+    }
+
+    /**
+     * A product that cannot be fetched is not trusted from the cache: the order goes out with
+     * its title and amount.
+     */
+    public function test_a_cached_product_that_cannot_be_checked_falls_back_to_the_amount() {
+        update_post_meta(15, $this->meta_key(), array('id' => 'prod_a', 'fields' => array('name' => 'Coffee beans', 'price' => '10000', 'currency' => 'EGP', 'images' => array())));
+        $this->queue(500, array());
+
+        $order  = $this->order_with(array(array(new WC_Product(15), 1, '100.00')));
+        $fields = $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
+
+        $this->assertSame('100.00', $fields['signed']['order_amount']);
+        $this->assertArrayNotHasKey('items', $fields['signed']);
+    }
+
+    /**
+     * A product deleted in GetPayIn is looked up by reference and created again.
+     */
+    public function test_a_product_deleted_in_getpayin_is_created_again() {
+        update_post_meta(15, $this->meta_key(), array('id' => 'prod_a', 'fields' => array('name' => 'Coffee beans', 'price' => '10000', 'currency' => 'EGP', 'images' => array())));
+        $this->queue(404, array('success' => false, 'message' => 'Not found.'));
+        $this->queue(200, array('data' => array()));
+        $this->queue(201, array('data' => $this->record('prod_b', 10000, 15)));
+
+        $order  = $this->order_with(array(array(new WC_Product(15), 1, '100.00')));
+        $fields = $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
+
+        $this->assertSame(array('GET /api/v2/integration/products/prod_a', 'GET /api/v2/integration/products', 'POST /api/v2/integration/products'), $this->calls());
+        $this->assertSame('prod_b', $fields['signed']['items'][0]['product_id']);
     }
 
     /**
@@ -213,12 +263,13 @@ class ProductSyncTest extends GatewayTestCase {
      */
     public function test_removed_images_are_cleared_with_an_empty_list() {
         update_post_meta(15, $this->meta_key(), array('id' => 'prod_a', 'fields' => array('name' => 'Coffee beans', 'price' => '10000', 'currency' => 'EGP', 'images' => array('https://cdn.shop.test/a.png'))));
+        $this->queue(200, array('data' => $this->record('prod_a', 10000, 15, array('images' => array('https://cdn.shop.test/a.png')))));
         $this->queue(200, array('data' => $this->record('prod_a', 10000, 15)));
 
         $order = $this->order_with(array(array(new WC_Product(15), 1, '100.00')));
         $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
 
-        $this->assertSame(array(), json_decode($GLOBALS['paylink_test']['http'][0]['args']['body'], true)['images']);
+        $this->assertSame(array(), json_decode($GLOBALS['paylink_test']['http'][1]['args']['body'], true)['images']);
     }
 
     /**
@@ -361,6 +412,7 @@ class ProductSyncTest extends GatewayTestCase {
      */
     public function test_refused_items_are_retried_with_the_title_and_amount() {
         update_post_meta(15, $this->meta_key(), array('id' => 'gone', 'fields' => array('name' => 'Coffee beans', 'price' => '10000', 'currency' => 'EGP', 'images' => array())));
+        $this->queue(200, array('data' => $this->record('gone', 10000, 15)));
         $this->queue(422, array('message' => 'invalid', 'errors' => array('items.0.product_id' => array('Product not found for this integration.'))));
         $this->queue(200, array('data' => array('checkout_url' => 'https://pay.example.test/c/1', 'invoice_id' => 55, 'expires_at' => 'x')));
 
@@ -370,10 +422,10 @@ class ProductSyncTest extends GatewayTestCase {
         $result = $this->product_gateway()->process_payment(7);
 
         $this->assertSame('success', $result['result']);
-        $this->assertStringContainsString('name="items[0][product_id]"', $GLOBALS['paylink_test']['http'][0]['args']['body']);
-        $this->assertStringNotContainsString('name="order_amount"', $GLOBALS['paylink_test']['http'][0]['args']['body']);
-        $this->assertStringContainsString('name="order_amount"', $GLOBALS['paylink_test']['http'][1]['args']['body']);
-        $this->assertStringNotContainsString('items[', $GLOBALS['paylink_test']['http'][1]['args']['body']);
+        $this->assertStringContainsString('name="items[0][product_id]"', $GLOBALS['paylink_test']['http'][1]['args']['body']);
+        $this->assertStringNotContainsString('name="order_amount"', $GLOBALS['paylink_test']['http'][1]['args']['body']);
+        $this->assertStringContainsString('name="order_amount"', $GLOBALS['paylink_test']['http'][2]['args']['body']);
+        $this->assertStringNotContainsString('items[', $GLOBALS['paylink_test']['http'][2]['args']['body']);
     }
 
     /**
@@ -385,6 +437,7 @@ class ProductSyncTest extends GatewayTestCase {
 
         update_user_meta(42, Paylink_Customers::META_PREFIX . substr(hash('sha256', 'test-public-token'), 0, 10), array('id' => 'cust_1', 'fields' => array('first_name' => 'Ada', 'last_name' => 'Lovelace', 'email' => 'ada@example.test')));
         update_post_meta(15, $this->meta_key(), array('id' => 'prod_a', 'fields' => array('name' => 'Coffee beans', 'price' => '10000', 'currency' => 'EGP', 'images' => array())));
+        $this->queue(200, array('data' => $this->record('prod_a', 10000, 15)));
 
         $order              = $this->order_with(array(array(new WC_Product(15), 1, '100.00')));
         $order->customer_id = 42;

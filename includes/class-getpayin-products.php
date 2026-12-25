@@ -15,8 +15,9 @@ if (!defined('ABSPATH')) {
  * Each line of an order is a product or a variation, kept in GetPayIn under a stable
  * `external_reference` (`wc_product_<id>`) with its name, its price in minor units, the order's
  * currency and up to eight https image URLs. The id GetPayIn gave it is cached with the fields
- * it was synced with, per environment, so a checkout whose products did not change makes no
- * request.
+ * it was synced with, per environment. A product is fetched from GetPayIn before every
+ * checkout and its price and currency compared with the order's, because a price changed in
+ * the GetPayIn panel is what would be charged; the cached fields are never trusted alone.
  *
  * `items` are offered only when they are exact: every line is a product that could be synced,
  * and the lines add up to the order total to the minor unit. A shipping charge, a fee, a
@@ -274,10 +275,20 @@ class Paylink_Products {
         $cached = $this->cached($id);
 
         if ($cached !== null) {
-            $result = $this->bring_up_to_date($id, $cached['id'], $cached['fields'], $fields);
+            $current = $this->api->get_product($cached['id']);
 
-            if ($result !== null) {
-                return $result;
+            if (!empty($current['ok']) && isset($current['data']['id'])) {
+                $result = $this->bring_up_to_date($id, $cached['id'], $this->known_fields($current['data']), $fields);
+
+                if ($result !== null) {
+                    return $result;
+                }
+            } elseif (isset($current['status']) && (int) $current['status'] === 404) {
+                $this->forget($id);
+            } else {
+                $this->log(sprintf('GetPayIn product %s could not be checked: %s', $cached['id'], $this->failure($current)), 'warning');
+
+                return '';
             }
         }
 
@@ -371,17 +382,25 @@ class Paylink_Products {
      * @return string
      */
     private function adopt($wc_id, array $product, array $fields) {
-        $id    = (string) $product['id'];
-        $known = array(
+        $id     = (string) $product['id'];
+        $result = $this->bring_up_to_date($wc_id, $id, $this->known_fields($product), $fields);
+
+        return $result === null ? '' : $result;
+    }
+
+    /**
+     * The synced fields of a product as GetPayIn returned it.
+     *
+     * @param array $product Product record.
+     * @return array
+     */
+    private function known_fields(array $product) {
+        return array(
             'name'     => isset($product['name']) && is_scalar($product['name']) ? (string) $product['name'] : '',
             'price'    => isset($product['price']) && is_scalar($product['price']) ? (string) $product['price'] : '',
             'currency' => isset($product['currency']) && is_scalar($product['currency']) ? (string) $product['currency'] : '',
             'images'   => isset($product['images']) && is_array($product['images']) ? array_values($product['images']) : array(),
         );
-
-        $result = $this->bring_up_to_date($wc_id, $id, $known, $fields);
-
-        return $result === null ? '' : $result;
     }
 
     /**

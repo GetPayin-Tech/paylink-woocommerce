@@ -125,6 +125,21 @@ class ProductEndpointsTest extends TestCase {
     }
 
     /**
+     * Fetching a product signs its id under the show operation and sends it only in the URL.
+     */
+    public function test_products_show_signs_the_id_and_sends_it_in_the_path() {
+        $this->api()->get_product('6f1c2a9b8d3e4');
+
+        $sent = $GLOBALS['paylink_test']['http'][0];
+        parse_str((string) parse_url($sent['url'], PHP_URL_QUERY), $query);
+
+        $this->assertSame('GET', $sent['method']);
+        $this->assertSame('/api/v2/integration/products/6f1c2a9b8d3e4', parse_url($sent['url'], PHP_URL_PATH));
+        $this->assertSame(array('token', 'signature_v2'), array_keys($query));
+        $this->assertSame(Paylink_Signature::v2('request', array('product' => '6f1c2a9b8d3e4'), self::KEY, 'integration.v2.products.show'), $query['signature_v2']);
+    }
+
+    /**
      * GetPayIn's documented example: init with two items under the hash token `secret`.
      */
     public function test_the_documented_items_example_signs_the_same_in_both_versions() {

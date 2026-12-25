@@ -234,7 +234,10 @@ products and quantities so GetPayIn can report on them. The price of a line is i
 in the order, divided by its quantity. The order is sent this way only when the lines add
 up to the order total exactly. An order with shipping, a fee, a coupon or tax on top, a
 fractional quantity, more than 50 different products, or any product that could not be
-saved is sent as a single amount, as before.
+saved is sent as a single amount, as before. The price GetPayIn holds for each product is
+checked before every checkout and put back to the order's price when it was changed in
+the GetPayIn dashboard; when it cannot be checked or put back, the order is sent as a
+single amount.
 
 ### Let shoppers save a card
 

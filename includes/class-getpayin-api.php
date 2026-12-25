@@ -74,6 +74,7 @@ class Paylink_Api {
     const OPERATION_PRODUCTS_INDEX   = 'integration.v2.products.index';
     const OPERATION_PRODUCTS_STORE   = 'integration.v2.products.store';
     const OPERATION_PRODUCTS_UPDATE  = 'integration.v2.products.update';
+    const OPERATION_PRODUCTS_SHOW    = 'integration.v2.products.show';
 
     /**
      * Resolved API base URL (no trailing slash).
@@ -389,6 +390,26 @@ class Paylink_Api {
             self::PRODUCTS_ENDPOINT,
             self::OPERATION_PRODUCTS_INDEX,
             array('page' => '1', 'external_reference' => (string) $external_reference)
+        );
+    }
+
+    /**
+     * Fetch one product as GetPayIn has it now (`products.show`). The id of the product is
+     * signed as `product` and travels in the URL. A product that is not the account's, or was
+     * deleted, answers 404.
+     *
+     * @param string $product_id GetPayIn product id.
+     * @return array { @type bool $ok, @type array $data (the product), @type string $error, @type int $status }
+     */
+    public function get_product($product_id) {
+        $product_id = (string) $product_id;
+
+        return $this->request_v2(
+            'GET',
+            self::PRODUCTS_ENDPOINT . '/' . rawurlencode($product_id),
+            self::OPERATION_PRODUCTS_SHOW,
+            array('product' => $product_id),
+            array('product')
         );
     }
 
