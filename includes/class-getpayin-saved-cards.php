@@ -370,10 +370,15 @@ trait Paylink_Saved_Cards {
      * key. Only a refusal outside this list is a decline, or a request GetPayIn rejected before
      * it charged anything.
      *
+     * An answer to a repeat of an open attempt is judged more strictly: a repeat refused with a
+     * 422 that lists `errors`, or with a 401, 403 or 404, says nothing about the first charge. Only a 422 without `errors` (a bank decline, with a
+     * `reason_code`) is a decline.
+     *
      * @param array $result Result of Paylink_Api::send_token_charge().
+     * @param bool  $resent Whether the request is a repeat of an open attempt.
      * @return bool
      */
-    private function card_charge_outcome_is_unknown(array $result) {
+    private function card_charge_outcome_is_unknown(array $result, $resent = false) {
         $status  = isset($result['status']) ? (int) $result['status'] : 0;
         $errors  = isset($result['errors']) && is_array($result['errors']) ? $result['errors'] : array();
         $message = isset($result['error']) && is_string($result['error']) ? $result['error'] : '';
@@ -383,7 +388,8 @@ trait Paylink_Saved_Cards {
             || in_array($status, array(408, 409, 429), true)
             || isset($errors['idempotency_key'])
             || stripos($message, 'idempotency') !== false
-            || stripos($message, 'already submitted') !== false;
+            || stripos($message, 'already submitted') !== false
+            || ($resent && (in_array($status, array(401, 403, 404), true) || ($status === 422 && !empty($errors))));
     }
 
     /**
@@ -459,7 +465,7 @@ trait Paylink_Saved_Cards {
             return;
         }
 
-        if (!$this->card_charge_outcome_is_unknown($result)) {
+        if (!$this->card_charge_outcome_is_unknown($result, true)) {
             $this->log(sprintf('Saved card charge for order #%d was refused in the background (HTTP %d).', $order->get_id(), $status), 'warning');
             $this->close_card_attempt($order);
             $order->add_order_note(__('GetPayIn declined the saved card charge. The shopper may try again.', 'paylink-woocommerce'));
@@ -486,7 +492,8 @@ trait Paylink_Saved_Cards {
      * same key, means GetPayIn already has a charge under this key (possibly paid), and a
      * missing answer, a server error, a timeout (408), a conflict (409) or a rate limit (429)
      * leaves it unknown whether the card was charged. None of them is a decline: the order is
-     * left as it is and the attempt stays open. When the answer
+     * left as it is and the attempt stays open. So is a repeat refused with a 422 that lists
+     * `errors`, or with a 401, 403 or 404: GetPayIn turned it away before it looked at the key. When the answer
      * names the invoice, it is kept and asked about with a status check: PAID completes the
      * order, a voided or reversed invoice closes the attempt, anything else keeps waiting. (The
      * "already submitted" answer of GetPayIn carries no invoice today, so it usually keeps
@@ -504,7 +511,7 @@ trait Paylink_Saved_Cards {
         $errors  = isset($result['errors']) && is_array($result['errors']) ? $result['errors'] : array();
         $message = isset($result['error']) && is_string($result['error']) ? $result['error'] : '';
 
-        if ($this->card_charge_outcome_is_unknown($result)) {
+        if ($this->card_charge_outcome_is_unknown($result, $resent)) {
             $this->log(sprintf('Saved card charge for order #%d has an unknown outcome (HTTP %d): %s', $order->get_id(), $status, $message), 'warning');
 
             if (isset($errors['idempotency_key'])) {

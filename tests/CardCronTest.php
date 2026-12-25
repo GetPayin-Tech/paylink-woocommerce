@@ -107,4 +107,68 @@ class CardCronTest extends GatewayTestCase {
         $this->assertSame('cancelled', $order->get_status());
         $this->assertTrue($order->has_note('Look at the order in GetPayIn'));
     }
+
+    /**
+     * Answers that turn a repeat away before GetPayIn looks at the key.
+     *
+     * @return array
+     */
+    public function refused_before_the_key() {
+        return array(
+            'validation 422' => array(422, array('success' => false, 'message' => 'Token not found.', 'errors' => array('card_token' => array('Token not found.')))),
+            'unauthorized'   => array(401, array('message' => 'Unauthenticated.')),
+            'forbidden'      => array(403, array('message' => 'Forbidden.')),
+            'not found'      => array(404, array('message' => 'Not found.')),
+        );
+    }
+
+    /**
+     * A background resend refused before the key was looked at says nothing about the first
+     * charge, so the attempt stays open.
+     *
+     * @dataProvider refused_before_the_key
+     * @param int   $status HTTP status of the answer.
+     * @param array $body   Body of the answer.
+     */
+    public function test_cron_keeps_the_attempt_open_when_refused_before_the_key($status, array $body) {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+        $this->queue($status, $body);
+        $gateway->run_card_resend(7);
+
+        $this->assertSame('1', (string) $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
+        $this->assertSame('1', (string) $order->get_meta(WC_Gateway_Paylink::META_CARD_ATTEMPT));
+    }
+
+    /**
+     * The shopper's repeat is judged the same way.
+     *
+     * @dataProvider refused_before_the_key
+     * @param int   $status HTTP status of the answer.
+     * @param array $body   Body of the answer.
+     */
+    public function test_a_shopper_repeat_keeps_the_attempt_open_when_refused_before_the_key($status, array $body) {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+        $this->queue($status, $body);
+        $result = $gateway->process_payment(7);
+
+        $this->assertSame('failure', $result['result']);
+        $this->assertSame('1', (string) $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
+        $this->assertSame('1', (string) $order->get_meta(WC_Gateway_Paylink::META_CARD_ATTEMPT));
+    }
+
+    /**
+     * A 422 without `errors` is a bank decline and closes the attempt, in the background and
+     * for the shopper.
+     */
+    public function test_a_bank_decline_on_a_repeat_closes_the_attempt() {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+        $this->queue(422, array('success' => false, 'message' => 'Insufficient funds.', 'reason_code' => '51'));
+        $gateway->run_card_resend(7);
+
+        $this->assertSame('', (string) $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
+        $this->assertSame('2', (string) $order->get_meta(WC_Gateway_Paylink::META_CARD_ATTEMPT));
+    }
 }
