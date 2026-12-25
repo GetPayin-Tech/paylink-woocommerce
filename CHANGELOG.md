@@ -9,6 +9,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **The payment result is read from the signed fields only.** A browser return or a
+  webhook now names its invoice with `invoice_id` and its status with
+  `invoice_status`, the fields the signature covers, and nothing is read from them
+  before the signature has verified. A return without a valid signature, or on a
+  store without a Hash Token, no longer reaches an order.
 - **A shopper who changes their details before paying can still pay.** The
   Idempotency-Key sent on checkout creation now ends with a short hash of the fields
   sent, so a checkout with changed details (a corrected email or address, or a changed

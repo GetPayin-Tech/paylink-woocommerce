@@ -1759,13 +1759,13 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
         $this->log('Webhook received raw payload: ' . $this->redact_payload_for_log($payload));
 
-        if (!$this->verify_signed_payload($payload)) {
+        $normalized = $this->verified_callback($payload);
+
+        if ($normalized === null) {
             $this->log('Invalid webhook signature — request rejected', 'error');
             status_header(401);
             exit;
         }
-
-        $normalized = $this->normalize_gateway_payload($payload);
 
         if (empty($normalized['invoice_id']) || empty($normalized['status'])) {
             $this->log('Webhook missing required fields after normalisation', 'warning');
@@ -1884,11 +1884,22 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
     /**
      * Handle customer redirect after GetPayIn checkout.
+     *
+     * The link passes through the shopper's browser, so nothing on it is believed until the
+     * signature has been checked. The order is then found, and its status read, from the
+     * signed fields only.
      */
     public function handle_payment_return() {
         $params     = $this->collect_return_params();
-        $normalized = $this->normalize_gateway_payload($params);
-        $signature  = $normalized['signature'];
+        $normalized = $this->verified_callback($params);
+
+        if ($normalized === null) {
+            $this->log('Payment return refused: the signature is missing or does not verify.', 'error');
+            wc_add_notice(__('We could not verify the payment confirmation. If your payment was completed it will be confirmed by webhook shortly.', 'paylink-woocommerce'), 'notice');
+            $this->redirect_after_return(false);
+            return;
+        }
+
         $invoice_id = $normalized['invoice_id'];
         $status     = $normalized['status'];
 
@@ -1912,16 +1923,6 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             $this->log('Order not found for return invoice ID: ' . $invoice_id, 'warning');
             $this->redirect_after_return(false);
             return;
-        }
-
-        // Fail closed: if a hash token is configured we MUST be able to verify the signature.
-        if (!empty($this->hash_token)) {
-            if (empty($signature) || !$this->verify_signed_payload($params)) {
-                $this->log(sprintf('Return signature verification failed for invoice ID %s — refusing to update order.', $invoice_id), 'error');
-                wc_add_notice(__('We could not verify the payment confirmation. If your payment was completed it will be confirmed by webhook shortly.', 'paylink-woocommerce'), 'notice');
-                $this->redirect_after_return($order, true);
-                return;
-            }
         }
 
         $result = $this->update_order_status_from_gateway($order, $status, 'redirect', $invoice_id);
@@ -2409,27 +2410,39 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * Normalise raw payload data from GetPayIn into a consistent structure.
+     * Check a callback's signature and, only when it verifies, read the result from it.
      *
-     * @param array $data Raw payload.
+     * Fails closed: without a Hash Token, without a signature, or with one that does not
+     * verify, nothing is returned and the caller must not touch an order.
+     *
+     * @param array $params Decoded callback payload (browser return or webhook).
+     * @return array|null Normalised invoice_id/status view, or null when it does not verify.
+     */
+    private function verified_callback(array $params) {
+        if (!$this->verify_signed_payload($params)) {
+            return null;
+        }
+
+        return $this->normalize_gateway_payload($params);
+    }
+
+    /**
+     * Read the fields of a callback the signature covers: `invoice_id`, `invoice_status`,
+     * `message` and `success`. Any other name that carries a similar value (an alias for the
+     * invoice or the status) is not covered by the signature, so it is never read: the order is
+     * found and its status set from the signed fields only.
+     *
+     * Call this only on a payload that passed {@see verified_callback()}.
+     *
+     * @param array $data Verified payload.
      * @return array
      */
     private function normalize_gateway_payload(array $data) {
-        $invoice_id = $this->get_array_value($data, array('invoiceId', 'invoice_id', 'invoice'));
-        $status     = $this->get_array_value($data, array('status', 'invoice_status', 'payment_status'));
-
-        if (!$status && array_key_exists('success', $data)) {
-            $status = $this->bool_from_value($data['success']) ? 'success' : 'failed';
-        }
-
-        $signature = $this->get_array_value($data, array('signature', 'signatureValue', 'sign'));
-        $message   = $this->get_array_value($data, array('message', 'status_message', 'message_text'));
-
         return array(
-            'invoice_id' => $invoice_id,
-            'status'     => $status,
-            'signature'  => $signature,
-            'message'    => $message,
+            'invoice_id' => $this->get_array_value($data, array('invoice_id')),
+            'status'     => $this->get_array_value($data, array('invoice_status')),
+            'signature'  => $this->get_array_value($data, array('signature')),
+            'message'    => $this->get_array_value($data, array('message')),
             'success'    => array_key_exists('success', $data) ? $this->bool_from_value($data['success']) : null,
             'raw'        => $data,
         );

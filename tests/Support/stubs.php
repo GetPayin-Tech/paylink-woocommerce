@@ -1,0 +1,188 @@
+<?php
+/**
+ * Minimal stand-ins for the WordPress and WooCommerce API the plugin classes call.
+ *
+ * Calls that would redirect or exit are recorded in $GLOBALS['paylink_test'] and, for a
+ * redirect, thrown as Paylink_Test_Redirect so the code after it never runs.
+ *
+ * @package GetPayIn_WooCommerce
+ */
+
+// phpcs:disable Squiz.Commenting.FunctionComment,Squiz.Commenting.ClassComment,Squiz.Commenting.VariableComment,Generic.Commenting.DocComment,Generic.Files.OneObjectStructurePerFile,WordPress.NamingConventions,WordPress.WP.AlternativeFunctions,Universal.NamingConventions,PHPCompatibility.FunctionUse,WordPress.Security.EscapeOutput,Generic.CodeAnalysis,WordPress.CodeAnalysis
+
+/**
+ * Thrown by the wp_safe_redirect stub in place of sending a redirect and exiting.
+ */
+class Paylink_Test_Redirect extends Exception {
+}
+
+/**
+ * Reset the recorded calls and the order registry between tests.
+ *
+ * @return void
+ */
+function paylink_test_reset() {
+    $GLOBALS['paylink_test'] = array(
+        'notices'   => array(),
+        'redirects' => array(),
+        'actions'   => array(),
+        'orders'    => array(),
+        'http'      => array(),
+        'http_next' => array(),
+        'filters'   => array(),
+    );
+}
+
+paylink_test_reset();
+
+/**
+ * Minimal WooCommerce payment gateway base class.
+ */
+class WC_Payment_Gateway {
+    public $id;
+    public $settings = array();
+    public $supports = array();
+    public $form_fields = array();
+
+    /**
+     * @param string $key           Option name.
+     * @param mixed  $empty_value   Default.
+     * @return mixed
+     */
+    public function get_option($key, $empty_value = null) {
+        return array_key_exists($key, $this->settings) ? $this->settings[$key] : $empty_value;
+    }
+
+    /**
+     * @param string $feature Feature name.
+     * @return bool
+     */
+    public function supports($feature) {
+        return in_array($feature, $this->supports, true);
+    }
+}
+
+function __($text, $domain = 'default') {
+    return $text;
+}
+
+function esc_html__($text, $domain = 'default') {
+    return $text;
+}
+
+function esc_html($text) {
+    return $text;
+}
+
+function esc_url($url) {
+    return $url;
+}
+
+function apply_filters($tag, $value) {
+    if (isset($GLOBALS['paylink_test']['filters'][$tag])) {
+        return call_user_func_array($GLOBALS['paylink_test']['filters'][$tag], func_get_args());
+    }
+
+    return $value;
+}
+
+function do_action($tag) {
+    $GLOBALS['paylink_test']['actions'][] = func_get_args();
+}
+
+function wc_add_notice($message, $type = 'success') {
+    $GLOBALS['paylink_test']['notices'][] = array($type, $message);
+}
+
+function wp_safe_redirect($url) {
+    $GLOBALS['paylink_test']['redirects'][] = $url;
+    throw new Paylink_Test_Redirect($url);
+}
+
+function wc_get_checkout_url() {
+    return 'https://shop.test/checkout/';
+}
+
+function wc_get_cart_url() {
+    return 'https://shop.test/cart/';
+}
+
+function home_url($path = '') {
+    return 'https://shop.test' . $path;
+}
+
+function wp_parse_url($url, $component = -1) {
+    return parse_url($url, $component);
+}
+
+function wp_json_encode($data) {
+    return json_encode($data);
+}
+
+function wp_unslash($value) {
+    return $value;
+}
+
+function wp_strip_all_tags($text) {
+    return strip_tags($text);
+}
+
+function is_wp_error($thing) {
+    return false;
+}
+
+function status_header($code) {
+    $GLOBALS['paylink_test']['status'] = $code;
+}
+
+function get_transient($key) {
+    return false;
+}
+
+function set_transient($key, $value, $ttl) {
+    return true;
+}
+
+function delete_transient($key) {
+    return true;
+}
+
+function wc_get_logger() {
+    return new class() {
+        public function __call($name, $args) {
+            return null;
+        }
+    };
+}
+
+/**
+ * Find fake orders by a single meta key and value, as the plugin's lookup does.
+ *
+ * @param array $args wc_get_orders arguments.
+ * @return array
+ */
+function wc_get_orders($args) {
+    $found = array();
+
+    foreach ($GLOBALS['paylink_test']['orders'] as $order) {
+        if (isset($args['meta_key'])) {
+            $values = array_map('strval', $order->meta_values($args['meta_key']));
+            if (!in_array((string) $args['meta_value'], $values, true)) {
+                continue;
+            }
+        }
+        $found[] = $order;
+    }
+
+    return array_slice($found, 0, isset($args['limit']) ? (int) $args['limit'] : count($found));
+}
+
+function wc_get_order($id) {
+    foreach ($GLOBALS['paylink_test']['orders'] as $order) {
+        if ($order->get_id() === (int) $id) {
+            return $order;
+        }
+    }
+
+    return false;
+}
