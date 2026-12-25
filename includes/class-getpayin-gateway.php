@@ -1483,6 +1483,9 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             if (empty($result['ok']) && $this->refused_linked_records($result, $fields)) {
                 $this->log(sprintf('GetPayIn refused the linked records of order #%d; retrying with the billing details.', $order->get_id()), 'warning');
                 $this->customers()->forget((int) $order->get_customer_id());
+                if (isset($fields['signed']['items'])) {
+                    $this->products()->forget_order($order);
+                }
                 $fields = apply_filters('paylink_checkout_fields', $this->build_checkout_fields($order, true), $order, $this);
                 $result = $this->send_checkout($order, $fields);
             }
@@ -1548,7 +1551,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
     /**
      * Whether GetPayIn refused a checkout because of something the plugin added to it: the
-     * `customer_id` (a customer deleted in GetPayIn since it was cached), the `items`, or saving
+     * `customer_id` (a customer deleted in GetPayIn since it was cached), the `items` (a product
+     * that is gone, or a `currency` that does not match the products'), or saving
      * the card (`tokenize_*` codes, for an account that cannot keep cards). The checkout is then
      * sent once more without them.
      *
@@ -1569,7 +1573,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         }
 
         foreach (array_keys(isset($result['errors']) && is_array($result['errors']) ? $result['errors'] : array()) as $field) {
-            if ($field === 'customer_id' || $field === 'items' || strpos((string) $field, 'items.') === 0) {
+            if ($field === 'customer_id' || $field === 'items' || strpos((string) $field, 'items.') === 0 || ($field === 'currency' && isset($signed['items']))) {
                 return true;
             }
         }

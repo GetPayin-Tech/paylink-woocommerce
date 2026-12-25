@@ -433,6 +433,42 @@ class ProductSyncTest extends GatewayTestCase {
     }
 
     /**
+     * A refusal under `currency` when items were sent counts as a refusal of the items: the
+     * checkout is sent again once with the title and amount, and the cached products are dropped.
+     */
+    public function test_a_currency_refusal_with_items_is_retried_plain_and_drops_the_cache() {
+        update_post_meta(15, $this->meta_key(), array('id' => 'prod_a', 'fields' => array('name' => 'Coffee beans', 'price' => '10000', 'currency' => 'EGP', 'images' => array())));
+        $this->queue(200, array('data' => $this->record('prod_a', 10000, 15)));
+        $this->queue(422, array('message' => 'invalid', 'errors' => array('currency' => array('All items must be priced in the same currency.'))));
+        $this->queue(200, array('data' => array('checkout_url' => 'https://pay.example.test/c/1', 'invoice_id' => 55, 'expires_at' => 'x')));
+
+        $order = $this->order_with(array(array(new WC_Product(15), 1, '100.00')));
+        $GLOBALS['paylink_test']['orders'][] = $order;
+
+        $result = $this->product_gateway()->process_payment(7);
+
+        $this->assertSame('success', $result['result']);
+        $this->assertCount(3, $GLOBALS['paylink_test']['http']);
+        $this->assertStringContainsString('name="order_amount"', $GLOBALS['paylink_test']['http'][2]['args']['body']);
+        $this->assertSame('', (string) get_post_meta(15, $this->meta_key(), true));
+    }
+
+    /**
+     * A refusal under `currency` without items is not a linked-record refusal and is not retried.
+     */
+    public function test_a_currency_refusal_without_items_is_not_retried() {
+        $this->queue(422, array('message' => 'invalid', 'errors' => array('currency' => array('The selected currency is invalid.'))));
+
+        $order = $this->order_with(array(array(new WC_Product(15), 1, '100.00')));
+        $GLOBALS['paylink_test']['orders'][] = $order;
+
+        $result = $this->product_gateway(false)->process_payment(7);
+
+        $this->assertSame('failure', $result['result']);
+        $this->assertCount(1, $GLOBALS['paylink_test']['http']);
+    }
+
+    /**
      * Customer and items together: customer_id first, items last.
      */
     public function test_customer_id_comes_before_items() {

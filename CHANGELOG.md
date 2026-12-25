@@ -71,6 +71,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **A refused currency on an order sent as products is retried as an amount.** When
+  GetPayIn refuses the currency of an order sent as products, the checkout is sent once
+  more as a single amount, and the order's cached GetPayIn products are dropped so the
+  next checkout looks them up again.
 - **Products are sent only in currencies with two decimals.** An order in a currency
   such as JPY or KWD is sent as a single amount.
 - **A product price changed in GetPayIn is not charged.** Before an order is sent as

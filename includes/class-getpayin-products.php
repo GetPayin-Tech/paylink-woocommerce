@@ -112,6 +112,23 @@ class Paylink_Products {
     }
 
     /**
+     * Drop the cached ids of every product in an order, after GetPayIn refused the order's
+     * items, so the next checkout looks each product up again.
+     *
+     * @param WC_Order $order Order.
+     * @return void
+     */
+    public function forget_order($order) {
+        foreach ($order->get_items() as $item) {
+            $product = $item->get_product();
+
+            if ($product) {
+                $this->forget((int) $product->get_id());
+            }
+        }
+    }
+
+    /**
      * The lines of an order as products with a unit price in minor units, or null when they
      * cannot stand for the order: no line, too many lines, a product that is gone, a quantity
      * that is not a whole number, a line price with no exact unit price, or a sum that is not
