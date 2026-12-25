@@ -2108,10 +2108,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         if ($key === '') {
             $key = 'wc_refund_' . (int) $order_id . '_' . substr(hash('sha256', $invoice_id . '|' . $formatted . '|' . wp_generate_password(32, false, false)), 0, 16);
             $order->add_meta_data(self::META_PENDING_REFUNDS, $formatted . '|' . $key . '|' . time(), false);
+            $order->add_meta_data(self::META_OWN_REFUNDS, $formatted . '|' . time(), false);
+        } else {
+            $this->ensure_own_refund($order, $formatted);
         }
 
         $this->set_pending_refund_state($order, $formatted, 'waiting');
-        $this->ensure_own_refund($order, $formatted);
         $order->save();
 
         $result = $this->api()->refund($invoice_id, $formatted, $key);
@@ -2331,8 +2333,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
     /**
      * Make sure one own-refund marker of this amount is on the order, so the webhook of the
-     * refund about to be sent is told from a dashboard refund. A repeat that reuses its key adds
-     * one only when the earlier marker was used or removed.
+     * refund about to be sent is told from a dashboard refund. Used when a repeat reuses its key:
+     * it adds one only when the earlier marker was used or removed. A new key always adds its own.
      *
      * @param WC_Order $order  Order instance.
      * @param string   $amount Refund amount, two decimals.
