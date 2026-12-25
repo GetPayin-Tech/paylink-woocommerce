@@ -53,13 +53,15 @@ class LogRedactionTest extends GatewayTestCase {
      * masked, also inside the nested data.
      */
     public function test_secrets_in_an_answer_are_masked_in_the_log() {
-        $GLOBALS['paylink_test']['http_next'][] = array('code' => 202, 'body' => json_encode(array('success' => true, 'data' => array(
+        $data = array(
             'invoice_id'                    => 321,
             'card_token'                    => 'tok_live_abcdefghijkl',
             'access_token'                  => 'jwt-access-abcdefghijkl',
             'step_up_url'                   => 'https://bank.example.test/stepup?x=secretvalue123',
             'authentication_transaction_id' => 'txn-abcdefghijkl-999',
-        ))));
+        );
+
+        $GLOBALS['paylink_test']['http_next'][] = array('code' => 202, 'body' => json_encode(array('success' => true, 'data' => $data)));
 
         $logged = $this->logged(static function ($api) {
             $api->token_authentication_complete('tok_live_abcdefghijkl', '321', 'txn-abcdefghijkl-999');
@@ -76,9 +78,9 @@ class LogRedactionTest extends GatewayTestCase {
      * A customer's name, email and phone in an answer are not written to the log.
      */
     public function test_a_customer_answer_hides_personal_data_in_the_log() {
-        $GLOBALS['paylink_test']['http_next'][] = array('code' => 200, 'body' => json_encode(array('success' => true, 'data' => array(array(
-            'id' => 'cust_1', 'first_name' => 'Ada', 'last_name' => 'Lovelace', 'email' => 'ada@example.test', 'phone' => '+201000000000', 'external_reference' => 'wc_user_42',
-        )))));
+        $customer = array('id' => 'cust_1', 'first_name' => 'Ada', 'last_name' => 'Lovelace', 'email' => 'ada@example.test', 'phone' => '+201000000000', 'external_reference' => 'wc_user_42');
+
+        $GLOBALS['paylink_test']['http_next'][] = array('code' => 200, 'body' => json_encode(array('success' => true, 'data' => array($customer))));
 
         $logged = $this->logged(static function ($api) {
             $api->find_customers('wc_user_42');
