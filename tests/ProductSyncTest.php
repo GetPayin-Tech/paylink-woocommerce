@@ -196,6 +196,46 @@ class ProductSyncTest extends GatewayTestCase {
     }
 
     /**
+     * A product read from GetPayIn is trusted for five minutes: the next checkout makes no
+     * request, and after the time has passed the product is read again.
+     */
+    public function test_a_product_read_from_getpayin_is_trusted_for_five_minutes() {
+        update_post_meta(15, $this->meta_key(), array('id' => 'prod_a', 'fields' => array('name' => 'Coffee beans', 'price' => '10000', 'currency' => 'EGP', 'images' => array())));
+        $this->queue(200, array('data' => $this->record('prod_a', 10000, 15)));
+        $this->queue(200, array('data' => $this->record('prod_a', 10000, 15)));
+
+        $gateway = $this->product_gateway();
+        $order   = $this->order_with(array(array(new WC_Product(15), 1, '100.00')));
+        $this->call($gateway, 'build_checkout_fields', array($order));
+        $first = $this->call($gateway, 'build_checkout_fields', array($order));
+
+        $this->assertSame(array('GET /api/v2/integration/products/prod_a'), $this->calls());
+        $this->assertSame('prod_a', $first['signed']['items'][0]['product_id']);
+        $this->assertSame(300, Paylink_Products::TRUST_TTL);
+
+        $GLOBALS['paylink_test']['transients'] = array();
+        $this->call($gateway, 'build_checkout_fields', array($order));
+
+        $this->assertSame(array('GET /api/v2/integration/products/prod_a', 'GET /api/v2/integration/products/prod_a'), $this->calls());
+    }
+
+    /**
+     * A price patched back is trusted too, so the next checkout does not read the product.
+     */
+    public function test_a_patched_product_is_trusted_after_the_patch() {
+        update_post_meta(15, $this->meta_key(), array('id' => 'prod_a', 'fields' => array('name' => 'Coffee beans', 'price' => '10000', 'currency' => 'EGP', 'images' => array())));
+        $this->queue(200, array('data' => $this->record('prod_a', 5000, 15)));
+        $this->queue(200, array('data' => $this->record('prod_a', 10000, 15)));
+
+        $gateway = $this->product_gateway();
+        $order   = $this->order_with(array(array(new WC_Product(15), 1, '100.00')));
+        $this->call($gateway, 'build_checkout_fields', array($order));
+        $this->call($gateway, 'build_checkout_fields', array($order));
+
+        $this->assertSame(array('GET /api/v2/integration/products/prod_a', 'PATCH /api/v2/integration/products/prod_a'), $this->calls());
+    }
+
+    /**
      * A price changed in the GetPayIn panel is put back before the checkout, although the local
      * cache still holds the order's price.
      */

@@ -243,8 +243,8 @@ up to the order total exactly. An order with shipping, a fee, a coupon or tax on
 fractional quantity, more than 50 different products, or any product that could not be
 saved is sent as a single amount, as before, and so is any order in a currency that does
 not have exactly two decimals. The price GetPayIn holds for each product is
-checked before every checkout and put back to the order's price when it was changed in
-the GetPayIn dashboard; when it cannot be checked or put back, the order is sent as a
+checked and put back to the order's price when it was changed in
+the GetPayIn dashboard (a product is fetched again at most every five minutes); when it cannot be checked or put back, the order is sent as a
 single amount.
 
 ### Let shoppers save a card

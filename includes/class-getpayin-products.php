@@ -15,9 +15,11 @@ if (!defined('ABSPATH')) {
  * Each line of an order is a product or a variation, kept in GetPayIn under a stable
  * `external_reference` (`wc_<store>_product_<id>`) with its name, its price in minor units, the order's
  * currency and up to eight https image URLs. The id GetPayIn gave it is cached with the fields
- * it was synced with, per environment. A product is fetched from GetPayIn before every
- * checkout and its price and currency compared with the order's, because a price changed in
- * the GetPayIn panel is what would be charged; the cached fields are never trusted alone.
+ * it was synced with, per environment. A product is fetched from GetPayIn and its price and
+ * currency compared with the order's, because a price changed in the GetPayIn panel is what
+ * would be charged; the cached fields are never trusted alone. What GetPayIn answered is
+ * trusted for five minutes per product, so a busy store does not fetch every product at every
+ * checkout.
  *
  * `items` are offered only when they are exact: every line is a product that could be synced,
  * and the lines add up to the order total to the minor unit. A shipping charge, a fee, a
@@ -29,6 +31,10 @@ class Paylink_Products {
 
     const REFERENCE_SUFFIX = '_product_';
     const META_PREFIX      = '_getpayin_product_';
+    /**
+     * Seconds the fields of a product read from GetPayIn are trusted before it is read again.
+     */
+    const TRUST_TTL        = 300;
     const NAME_MAX         = 190;
     const IMAGES_MAX       = 8;
     const IMAGE_URL_MAX    = 2048;
@@ -279,7 +285,9 @@ class Paylink_Products {
 
     /**
      * The GetPayIn product id of a line, creating or updating the product as needed, or an
-     * empty string when that cannot be done.
+     * empty string when that cannot be done. The product is read from GetPayIn, and its fields
+     * are trusted for TRUST_TTL seconds, so a busy store does not read every product at every
+     * checkout.
      *
      * @param array  $line     Line from {@see lines()}.
      * @param string $currency Order currency.
@@ -296,10 +304,20 @@ class Paylink_Products {
         $cached = $this->cached($id);
 
         if ($cached !== null) {
-            $current = $this->api->get_product($cached['id']);
+            $known   = $this->trusted($id, $cached['id']);
+            $current = array();
 
-            if (!empty($current['ok']) && isset($current['data']['id'])) {
-                $result = $this->bring_up_to_date($id, $cached['id'], $this->known_fields($current['data']), $fields);
+            if ($known === null) {
+                $current = $this->api->get_product($cached['id']);
+
+                if (!empty($current['ok']) && isset($current['data']['id'])) {
+                    $known = $this->known_fields($current['data']);
+                    $this->trust($id, $cached['id'], $known);
+                }
+            }
+
+            if ($known !== null) {
+                $result = $this->bring_up_to_date($id, $cached['id'], $known, $fields);
 
                 if ($result !== null) {
                     return $result;
@@ -464,6 +482,43 @@ class Paylink_Products {
      */
     private function remember($wc_id, $id, array $fields) {
         update_post_meta($wc_id, $this->meta_key(), array('id' => $id, 'fields' => $fields));
+        $this->trust($wc_id, $id, $fields);
+    }
+
+    /**
+     * Trust the fields a product is known to have at GetPayIn for a few minutes.
+     *
+     * @param int    $wc_id  WooCommerce product id.
+     * @param string $id     GetPayIn product id.
+     * @param array  $fields Fields the product has.
+     * @return void
+     */
+    private function trust($wc_id, $id, array $fields) {
+        set_transient($this->trust_key($wc_id), array('id' => (string) $id, 'fields' => $fields), self::TRUST_TTL);
+    }
+
+    /**
+     * The fields of a product read from GetPayIn, or written to it, in the last TRUST_TTL
+     * seconds, or null when it is time to read the product again.
+     *
+     * @param int    $wc_id WooCommerce product id.
+     * @param string $id    GetPayIn product id.
+     * @return array|null
+     */
+    private function trusted($wc_id, $id) {
+        $kept = get_transient($this->trust_key($wc_id));
+
+        return is_array($kept) && isset($kept['id'], $kept['fields']) && (string) $kept['id'] === (string) $id && is_array($kept['fields']) ? $kept['fields'] : null;
+    }
+
+    /**
+     * Name of the transient that keeps the trusted fields of a product for this environment.
+     *
+     * @param int $wc_id WooCommerce product id.
+     * @return string
+     */
+    private function trust_key($wc_id) {
+        return 'paylink_product_' . substr(hash('sha256', $this->scope . '|' . (int) $wc_id), 0, 32);
     }
 
     /**
@@ -474,6 +529,7 @@ class Paylink_Products {
      */
     private function forget($wc_id) {
         delete_post_meta($wc_id, $this->meta_key());
+        delete_transient($this->trust_key($wc_id));
     }
 
     /**
