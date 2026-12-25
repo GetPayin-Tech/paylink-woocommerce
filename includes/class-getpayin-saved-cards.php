@@ -797,8 +797,10 @@ trait Paylink_Saved_Cards {
      * the shopper back to it; the issuer's browser carries no login, so the random `state` kept
      * on the order is the proof. The transaction id used is the one GetPayIn gave when it paused the
      * charge, not anything posted back, and the order is paid only on GetPayIn's answer. A
-     * refusal ends the attempt; an answer that does not say leaves the charge open, so the
-     * return link can be used again. Two returns at once cannot both finish the charge: the
+     * bank decline (a 422 without `errors`, or another 4xx that does not say the outcome is
+     * unknown) ends the attempt; a conflict, timeout, rate limit, server error, a 422 that
+     * lists `errors` or no answer does not say, and leaves the charge open, so the return link
+     * can be used again. Two returns at once cannot both finish the charge: the
      * return holds the same short lock on the order that a checkout does, and a second return
      * that finds it held is sent on with a notice. The order and the state are checked first, for a paid order
      * as for any other: a request that fails the check is sent to the checkout page.
@@ -885,7 +887,7 @@ trait Paylink_Saved_Cards {
             return array('thank_you' => true, 'payment_page' => false);
         }
 
-        if ($status >= 400 && $status < 500) {
+        if ($status >= 400 && $status < 500 && !$this->card_charge_outcome_is_unknown($result, true)) {
             $order->delete_meta_data(self::META_CARD_AUTH);
             $this->update_order_status_from_gateway($order, 'failed', 'saved card', $auth['invoice_id']);
             $order->save();

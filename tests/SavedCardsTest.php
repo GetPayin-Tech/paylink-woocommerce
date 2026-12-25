@@ -764,6 +764,40 @@ class SavedCardsTest extends GatewayTestCase {
     }
 
     /**
+     * Answers that do not say the bank declined: the order is not failed and the charge stays
+     * open for another return.
+     *
+     * @return array
+     */
+    public function completion_answers_that_are_not_a_decline() {
+        return array(
+            'conflict'          => array(409, array('success' => false, 'message' => 'Conflict.')),
+            'rate limit'        => array(429, array('success' => false, 'message' => 'Too many requests.')),
+            'timeout'           => array(408, array('success' => false, 'message' => 'Timeout.')),
+            'server error'      => array(503, array('success' => false, 'message' => 'Unavailable.')),
+            'validation errors' => array(422, array('success' => false, 'message' => 'Invalid.', 'errors' => array('invoice_id' => array('Invalid.')))),
+        );
+    }
+
+    /**
+     * Only a bank decline fails the order; the answers above leave it Pending with the charge open.
+     *
+     * @dataProvider completion_answers_that_are_not_a_decline
+     * @param int   $status HTTP status.
+     * @param array $body   Body of the answer.
+     */
+    public function test_a_completion_answer_that_is_not_a_decline_does_not_fail_the_order($status, array $body) {
+        $order = $this->waiting_order();
+        $this->queue($status, $body);
+
+        $redirect = $this->run_card_return($this->card_gateway());
+
+        $this->assertSame('pending', $order->get_status());
+        $this->assertNotSame('', $order->get_meta(WC_Gateway_Paylink::META_CARD_AUTH));
+        $this->assertSame($order->get_checkout_order_received_url(), $redirect);
+    }
+
+    /**
      * No answer leaves the charge open for another return and does not fail the order.
      */
     public function test_an_unanswered_completion_keeps_the_charge_open() {
