@@ -39,6 +39,8 @@ function paylink_test_reset() {
         'cache_deletes' => array(),
         'options'   => array(),
         'autoload'  => array(),
+        'cache'     => array(),
+        'cache_sets' => array(),
     );
 }
 
@@ -462,8 +464,34 @@ class WC_Order_Item_Product {
 }
 
 /**
- * Drop cached copies of an option. The tests keep options in one array, so there is no cache; the
- * keys asked for are recorded.
+ * Read a cached value a test put there, or false.
+ *
+ * @param string $key   Cache key.
+ * @param string $group Cache group.
+ * @return mixed
+ */
+function wp_cache_get($key, $group = '') {
+    return array_key_exists($group . ':' . $key, $GLOBALS['paylink_test']['cache']) ? $GLOBALS['paylink_test']['cache'][$group . ':' . $key] : false;
+}
+
+/**
+ * Cache a value and record the key written.
+ *
+ * @param string $key   Cache key.
+ * @param mixed  $value Value.
+ * @param string $group Cache group.
+ * @return bool
+ */
+function wp_cache_set($key, $value, $group = '') {
+    $GLOBALS['paylink_test']['cache'][$group . ':' . $key] = $value;
+    $GLOBALS['paylink_test']['cache_sets'][]               = $group . ':' . $key;
+
+    return true;
+}
+
+/**
+ * Drop cached copies of an option. The tests keep options in one array; the keys asked for are
+ * recorded and removed from the test cache.
  *
  * @param string $key   Cache key.
  * @param string $group Cache group.
@@ -471,6 +499,7 @@ class WC_Order_Item_Product {
  */
 function wp_cache_delete($key, $group = '') {
     $GLOBALS['paylink_test']['cache_deletes'][] = $group . ':' . $key;
+    unset($GLOBALS['paylink_test']['cache'][$group . ':' . $key]);
 
     return true;
 }

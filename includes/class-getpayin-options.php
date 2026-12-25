@@ -105,10 +105,11 @@ class Paylink_Options {
     }
 
     /**
-     * Drop the cached copies of an option, so a read after a direct write sees the row. The
-     * `alloptions` cache holds only autoloaded rows, so it is dropped only for one of those: a
-     * row that is not autoloaded, such as a lock, must not make every request reload the
-     * autoloaded rows again.
+     * Drop the cached copies of an option, so a read after a direct write sees the row. Like
+     * `add_option()`, it removes only this option's name from the `notoptions` cache, and writes
+     * that cache back only when it held the name. The `alloptions` cache holds only autoloaded
+     * rows, so it is dropped only for one of those: a row that is not autoloaded, such as a lock,
+     * must not make every request reload the autoloaded rows again.
      *
      * @param string $name     Option name.
      * @param string $autoload 'yes' or 'no': whether the row is autoloaded.
@@ -121,6 +122,11 @@ class Paylink_Options {
             wp_cache_delete('alloptions', 'options');
         }
 
-        wp_cache_delete('notoptions', 'options');
+        $notoptions = wp_cache_get('notoptions', 'options');
+
+        if (is_array($notoptions) && isset($notoptions[$name])) {
+            unset($notoptions[$name]);
+            wp_cache_set('notoptions', $notoptions, 'options');
+        }
     }
 }
