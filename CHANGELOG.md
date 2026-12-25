@@ -20,6 +20,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   carries a different reference than the order it was matched to is refused, and the
   order is left unchanged.
 
+- **A return link must bring back the value it was issued with.** The checkout request
+  now carries a random value for the order (`return_state`), kept on the order, and a
+  browser return whose `state` differs is refused. It is an extra check on the link;
+  the signature is still what proves the result.
+
 ### Fixed
 
 - **The payment result is read from the signed fields only.** A browser return or a

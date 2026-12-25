@@ -23,6 +23,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const META_MANDATE_ID       = '_paylink_mandate_id';
     const META_MANDATE_STATUS   = '_paylink_mandate_status';
     const META_EXTERNAL_REF     = '_paylink_external_reference';
+    const META_RETURN_STATE     = '_paylink_return_state';
+    const META_STATE_PREFIX     = '_paylink_return_state_';
     const API_ENDPOINT_LIVE     = 'https://pay.getpayin.com';
     const API_ENDPOINT_TEST     = 'https://pay.getpayin.com';
     const LOG_SOURCE            = 'paylink';
@@ -1559,7 +1561,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * The `signed` map is ordered to match the server's signature contract exactly:
      * first_name, last_name, email, order_title, order_amount, address, city,
      * country, currency, [redirection_url], [webhook_url]. Unsigned fields
-     * (external_reference, payment_mode, installments) travel in the body
+     * (external_reference, return_state, payment_mode, installments) travel in the body
      * but are excluded from both signatures.
      *
      * @param WC_Order $order Order instance.
@@ -1593,6 +1595,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
         $unsigned = array(
             'external_reference' => $this->order_reference($order),
+            'return_state'       => $this->order_return_state($order),
         );
         if ($this->payment_mode === 'authorize') {
             $unsigned['payment_mode'] = 'authorize';
@@ -1667,8 +1670,29 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * Keep the reference the checkout just issued was created with, which it carries on every
-     * result.
+     * The random value that comes back on the browser return as `state`. One per order, made on
+     * the first checkout and reused afterwards, so a retry of the same checkout keeps its
+     * Idempotency-Key. Letters and digits only, 32 characters (the server allows letters,
+     * digits, `-` and `_`, up to 128).
+     *
+     * @param WC_Order $order Order instance.
+     * @return string
+     */
+    private function order_return_state($order) {
+        $state = (string) $order->get_meta(self::META_RETURN_STATE);
+
+        if ($state === '') {
+            $state = (string) wp_generate_password(32, false, false);
+            $order->update_meta_data(self::META_RETURN_STATE, $state);
+        }
+
+        return $state;
+    }
+
+    /**
+     * Keep what the checkout just issued was created with: the reference it carries on every
+     * result, and the `state` its return link must bring back. The state is kept per invoice,
+     * so an earlier invoice of the order that was made without one is not refused.
      *
      * @param WC_Order $order      Order instance.
      * @param string   $invoice_id The invoice just issued.
@@ -1678,6 +1702,10 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     private function remember_checkout_identity($order, $invoice_id, array $unsigned) {
         if (!empty($unsigned['external_reference'])) {
             $this->add_meta_value($order, self::META_EXTERNAL_REF, (string) $unsigned['external_reference']);
+        }
+
+        if (!empty($unsigned['return_state'])) {
+            $order->update_meta_data(self::META_STATE_PREFIX . $invoice_id, (string) $unsigned['return_state']);
         }
     }
 
@@ -1729,6 +1757,27 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         $known = array_merge($this->meta_values($order, self::META_EXTERNAL_REF), array($this->order_reference($order)));
 
         return in_array($reference, $known, true);
+    }
+
+    /**
+     * Whether a browser return brings back the `state` its invoice was issued with.
+     *
+     * The value is not signed, so this is an extra check on the link and never a replacement for
+     * the signature. An invoice issued without one (before the plugin sent it) is not checked.
+     *
+     * @param WC_Order $order      Order found by the invoice id.
+     * @param string   $invoice_id Verified invoice id of the return.
+     * @param array    $params     Return parameters.
+     * @return bool
+     */
+    private function state_matches($order, $invoice_id, array $params) {
+        $expected = (string) $order->get_meta(self::META_STATE_PREFIX . $invoice_id);
+
+        if ($expected === '') {
+            return true;
+        }
+
+        return isset($params['state']) && is_string($params['state']) && hash_equals($expected, $params['state']);
     }
 
     /**
@@ -2010,6 +2059,13 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
         if (!$this->reference_matches($order, $normalized['external_reference'])) {
             $this->log(sprintf('Return for invoice %s names another order (reference %s), so order #%d is left unchanged.', $invoice_id, $normalized['external_reference'], $order->get_id()), 'error');
+            wc_add_notice(__('We could not verify the payment confirmation. If your payment was completed it will be confirmed by webhook shortly.', 'paylink-woocommerce'), 'notice');
+            $this->redirect_after_return(false);
+            return;
+        }
+
+        if (!$this->state_matches($order, $invoice_id, $params)) {
+            $this->log(sprintf('Return for invoice %s brought a different state, so order #%d is left unchanged.', $invoice_id, $order->get_id()), 'error');
             wc_add_notice(__('We could not verify the payment confirmation. If your payment was completed it will be confirmed by webhook shortly.', 'paylink-woocommerce'), 'notice');
             $this->redirect_after_return(false);
             return;
