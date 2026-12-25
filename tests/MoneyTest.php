@@ -1,6 +1,6 @@
 <?php
 /**
- * Prices go to GetPayIn as integers in the currency's minor units, with no float drift.
+ * Prices go to GetPayIn as integers in hundredths (the minor unit of a two-decimal currency), with no float drift.
  *
  * @package GetPayIn_WooCommerce
  */
@@ -29,9 +29,6 @@ class MoneyTest extends TestCase {
             '19.99 as a float'             => array(19.99, 'USD', 1999),
             '1.005 as a float is not exact' => array(1.005, 'USD', null),
             'trailing zeros'               => array('12.500', 'EGP', 1250),
-            'zero-decimal currency'        => array('1500', 'JPY', 1500),
-            'three-decimal currency'       => array('1.234', 'KWD', 1234),
-            'three decimals, padded'       => array('1.2', 'KWD', 1200),
             'lowercase currency code'      => array('5.5', 'usd', 550),
             'the largest price'            => array('9999999999.99', 'EGP', 999999999999),
         );
@@ -50,7 +47,8 @@ class MoneyTest extends TestCase {
     }
 
     /**
-     * Amounts that have no exact value in the currency have no conversion.
+     * Amounts that have no exact value in the currency have no conversion, and neither has any
+     * amount in a currency without exactly two decimals.
      *
      * @return array
      */
@@ -58,6 +56,9 @@ class MoneyTest extends TestCase {
         return array(
             'three decimals in a two-decimal currency' => array('1.005', 'USD'),
             'decimals in a zero-decimal currency'      => array('1.5', 'JPY'),
+            'a zero-decimal currency'                  => array('1500', 'JPY'),
+            'a three-decimal currency'                 => array('1.234', 'KWD'),
+            'a three-decimal currency, padded'         => array('1.2', 'KWD'),
             'negative'                                 => array('-1.00', 'USD'),
             'text'                                     => array('abc', 'USD'),
             'empty'                                    => array('', 'USD'),

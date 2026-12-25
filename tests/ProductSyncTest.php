@@ -150,17 +150,21 @@ class ProductSyncTest extends GatewayTestCase {
     }
 
     /**
-     * A zero-decimal currency sends the amount as it is.
+     * A currency without exactly two decimals is never sent as items; no product is looked up or created and the amount goes out.
      */
-    public function test_a_zero_decimal_currency_sends_whole_units() {
-        $this->queue(200, array('data' => array()));
-        $this->queue(201, array('data' => $this->record('prod_a', 1500, 15, array('currency' => 'JPY'))));
+    public function test_a_currency_without_two_decimals_is_sent_as_an_amount() {
+        foreach (array(array('JPY', '1500'), array('KWD', '1.500')) as $case) {
+            paylink_test_reset();
 
-        $order           = $this->order_with(array(array(new WC_Product(15), 1, '1500')), '1500');
-        $order->currency = 'JPY';
-        $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
+            $order           = $this->order_with(array(array(new WC_Product(15), 1, $case[1])), $case[1]);
+            $order->currency = $case[0];
+            $fields          = $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
 
-        $this->assertSame(1500, json_decode($GLOBALS['paylink_test']['http'][1]['args']['body'], true)['price']);
+            $this->assertSame(array(), $GLOBALS['paylink_test']['http']);
+            $this->assertArrayNotHasKey('items', $fields['signed']);
+            $this->assertArrayHasKey('order_amount', $fields['signed']);
+            $this->assertSame($case[0], $fields['signed']['currency']);
+        }
     }
 
     /**

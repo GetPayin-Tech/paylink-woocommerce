@@ -10,7 +10,10 @@ if (!defined('ABSPATH')) {
 }
 
 /**
- * Converts a WooCommerce amount to the integer minor units GetPayIn stores prices in.
+ * Converts a WooCommerce amount to the integer units GetPayIn stores prices in.
+ *
+ * Products are sent only for currencies with exactly two decimals, so an amount in any other
+ * currency has no conversion, and the order is sent as a single amount instead.
  *
  * The conversion is made on the decimal text of the amount, never with float arithmetic, so
  * 19.99 is 1999 and 0.1 + 0.2 is 30. An amount that has no exact value in the currency (more
@@ -54,7 +57,8 @@ class Paylink_Money {
     }
 
     /**
-     * An amount in the currency's minor units, or null when it has no exact value there.
+     * An amount in the currency's minor units, or null when it has no exact value there or the
+     * currency does not have exactly two decimals.
      *
      * @param string|int|float $amount   Amount in major units, for example "123.45".
      * @param string           $currency ISO 4217 code.
@@ -62,6 +66,10 @@ class Paylink_Money {
      */
     public static function to_minor($amount, $currency) {
         $decimals = self::decimals($currency);
+
+        if ($decimals !== 2) {
+            return null;
+        }
 
         if (is_float($amount)) {
             $text = sprintf('%.' . ($decimals + 6) . 'F', $amount);

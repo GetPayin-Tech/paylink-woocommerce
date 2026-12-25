@@ -71,6 +71,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **Products are sent only in currencies with two decimals.** An order in a currency
+  such as JPY or KWD is sent as a single amount.
 - **A product price changed in GetPayIn is not charged.** Before an order is sent as
   products, each product is fetched from GetPayIn and its price and currency compared
   with the order's. A difference is corrected, and when it cannot be corrected or the
