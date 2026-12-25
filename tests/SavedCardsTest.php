@@ -441,7 +441,7 @@ class SavedCardsTest extends GatewayTestCase {
         $this->assertSame('failure', $second['result']);
         $this->assertCount($calls + 1, $GLOBALS['paylink_test']['http']);
         $this->assertSame('1', $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
-        $this->assertSame('pending', $order->get_status());
+        $this->assertSame('on-hold', $order->get_status());
     }
 
     /**
@@ -544,7 +544,7 @@ class SavedCardsTest extends GatewayTestCase {
 
         $this->assertSame('failure', $second['result']);
         $this->assertSame('1', $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
-        $this->assertSame('pending', $order->get_status());
+        $this->assertSame('on-hold', $order->get_status());
     }
 
     /**
@@ -772,7 +772,7 @@ class SavedCardsTest extends GatewayTestCase {
 
         $this->run_card_return($this->card_gateway());
 
-        $this->assertSame('pending', $order->get_status());
+        $this->assertSame('on-hold', $order->get_status());
         $this->assertNotSame('', $order->get_meta(WC_Gateway_Paylink::META_CARD_AUTH));
         $this->assertTrue($order->has_note('Do not take another payment'));
     }
@@ -880,8 +880,8 @@ class SavedCardsTest extends GatewayTestCase {
         $result = $this->card_gateway()->process_payment(7);
 
         $this->assertSame('failure', $result['result']);
-        $this->assertStringContainsString('will not be charged twice', $result['messages']);
-        $this->assertSame('pending', $order->get_status());
+        $this->assertStringContainsString('do not pay again', $result['messages']);
+        $this->assertSame('on-hold', $order->get_status());
         $this->assertTrue($order->has_note('Do not take another payment'));
     }
 
@@ -898,8 +898,8 @@ class SavedCardsTest extends GatewayTestCase {
         $result = $this->card_gateway()->process_payment(7);
 
         $this->assertSame('failure', $result['result']);
-        $this->assertStringContainsString('will not be charged twice', $result['messages']);
-        $this->assertSame('pending', $order->get_status());
+        $this->assertStringContainsString('do not pay again', $result['messages']);
+        $this->assertSame('on-hold', $order->get_status());
     }
 
     /**

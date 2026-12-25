@@ -181,11 +181,13 @@ When the bank's answer to a payment is lost, GetPayIn holds the payment while it
 checks, and may later report it paid. The shopper comes back with an unpaid result,
 the same as a decline, and the wording differs by language, so the plugin never reads
 it. It asks GetPayIn for the invoice status instead. If the invoice is paid, the order
-completes. Otherwise the order stays as it is and the shopper goes to the order's pay
+completes. Otherwise the order goes **On hold** and the shopper goes to the thank-you
 page with a neutral message ("We could not confirm this payment yet. If you were
-charged, your order updates automatically."). The pay page reuses the same GetPayIn
-invoice while the order is unpaid, so GetPayIn's hold stops a second charge, and the
-webhook completes the order if the payment went through.
+charged, your order updates automatically."). A held order cannot be paid again from
+**My account**, and WooCommerce does not cancel it on its own, so the shopper cannot pay
+twice while GetPayIn decides. The webhook completes the order if the payment went
+through, or marks it failed so it can be paid again. A saved card whose answer is lost
+is held the same way. Check a held order in GetPayIn before you cancel it.
 
 ## Test mode
 

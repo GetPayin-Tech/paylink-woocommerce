@@ -230,7 +230,7 @@ trait Paylink_Saved_Cards {
      * @return string
      */
     private function card_confirming_message() {
-        return __('Your payment is being confirmed with the bank. You may try again with the same card: you will not be charged twice. Your order will update as soon as GetPayIn confirms the result.', 'paylink-woocommerce');
+        return __('Your payment is being confirmed with the bank. Please do not pay again: your order will update as soon as GetPayIn confirms the result.', 'paylink-woocommerce');
     }
 
     /**
@@ -467,7 +467,7 @@ trait Paylink_Saved_Cards {
             return;
         }
 
-        if (!$order->needs_payment()) {
+        if (!$order->needs_payment() && !$this->is_confirming_hold($order)) {
             $order->add_order_note(__('The saved card charge was not sent again in the background because the order is no longer waiting for payment. Look at the order in GetPayIn before taking another payment.', 'paylink-woocommerce'));
             $order->save();
 
@@ -490,6 +490,7 @@ trait Paylink_Saved_Cards {
         if (!empty($result['ok']) && $status === 202) {
             $this->log(sprintf('Saved card charge for order #%d needs the bank\'s confirmation in the background, so the attempt is closed.', $order->get_id()), 'warning');
             $this->close_card_attempt($order);
+            $this->release_confirming_hold($order);
             $order->add_order_note(__('The bank asked for a security check on the saved card charge, which cannot be done without the shopper. The shopper must pay again.', 'paylink-woocommerce'));
             $order->save();
 
@@ -499,6 +500,7 @@ trait Paylink_Saved_Cards {
         if (!$this->card_charge_outcome_is_unknown($result, true)) {
             $this->log(sprintf('Saved card charge for order #%d was refused in the background (HTTP %d).', $order->get_id(), $status), 'warning');
             $this->close_card_attempt($order);
+            $this->release_confirming_hold($order);
             $order->add_order_note(__('GetPayIn declined the saved card charge. The shopper may try again.', 'paylink-woocommerce'));
             $order->save();
 
@@ -567,8 +569,13 @@ trait Paylink_Saved_Cards {
             }
 
             $this->schedule_card_resend($order);
+            $note = __('GetPayIn did not confirm the saved card charge. Do not take another payment for this order until it reports a result.', 'paylink-woocommerce');
+
+            if (!$this->hold_for_confirmation($order, $note)) {
+                $order->add_order_note($note);
+            }
+
             $order->save();
-            $order->add_order_note(__('GetPayIn did not confirm the saved card charge. Do not take another payment for this order until it reports a result.', 'paylink-woocommerce'));
 
             if ($resent && stripos($message, 'already submitted') !== false) {
                 return $this->payment_failure(__('Your earlier payment with this card has not been confirmed yet, and it cannot be sent again. Please choose another payment method. Your order will update if GetPayIn confirms the earlier payment.', 'paylink-woocommerce'));
@@ -576,7 +583,7 @@ trait Paylink_Saved_Cards {
 
             return $this->payment_failure($resent
                 ? $this->card_confirming_message()
-                : __('We could not confirm your payment with the bank. You may try again with the same card: you will not be charged twice. Your order will update as soon as GetPayIn confirms the result.', 'paylink-woocommerce'));
+                : __('We could not confirm your payment with the bank. Please do not pay again: your order will update as soon as GetPayIn confirms the result.', 'paylink-woocommerce'));
         }
 
         $this->log(sprintf('Saved card charge for order #%d was refused (HTTP %d): %s', $order->get_id(), $status, $message), 'warning');
@@ -806,7 +813,12 @@ trait Paylink_Saved_Cards {
             return array('thank_you' => false, 'payment_page' => true);
         }
 
-        $order->add_order_note(__('GetPayIn did not confirm the saved card charge after the bank confirmation. Do not take another payment for this order until it reports a result.', 'paylink-woocommerce'));
+        $note = __('GetPayIn did not confirm the saved card charge after the bank confirmation. Do not take another payment for this order until it reports a result.', 'paylink-woocommerce');
+
+        if (!$this->hold_for_confirmation($order, $note)) {
+            $order->add_order_note($note);
+        }
+
         wc_add_notice(__('We are confirming your payment with the bank. Please do not pay again: your order will update as soon as it is confirmed.', 'paylink-woocommerce'), 'notice');
 
         return array('thank_you' => true, 'payment_page' => false);
