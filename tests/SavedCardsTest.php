@@ -945,4 +945,33 @@ class SavedCardsTest extends GatewayTestCase {
     public function unknown_statuses() {
         return array('rate limit' => array(429), 'timeout' => array(408), 'conflict' => array(409));
     }
+
+    /**
+     * A challenge the shopper walks away from does not block the card: the attempt is closed
+     * when the challenge is stored, and the next try is a new charge under a new key that
+     * replaces the stored challenge.
+     */
+    public function test_an_abandoned_step_up_does_not_block_the_next_try() {
+        $order = $this->order_of_user();
+        $this->saved_token();
+        $_POST['wc-paylink-payment-token'] = '3';
+        $gateway = $this->card_gateway();
+
+        $this->queue(200, array('data' => array('reference_id' => 'ref-99')));
+        $this->queue(202, array('success' => false, 'status' => 'requires_authentication', 'data' => array('invoice_id' => 321, 'card_token' => 'tok_abc', 'step_up_url' => 'https://bank.example.test/step', 'access_token' => 'jwt-1', 'authentication_transaction_id' => 'txn-5')));
+        $gateway->process_payment(7);
+
+        $this->assertSame('', (string) $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
+        $this->assertSame('2', $order->get_meta(WC_Gateway_Paylink::META_CARD_ATTEMPT));
+
+        $this->queue(200, array('data' => array('reference_id' => 'ref-100')));
+        $this->queue(202, array('success' => false, 'status' => 'requires_authentication', 'data' => array('invoice_id' => 322, 'card_token' => 'tok_abc', 'step_up_url' => 'https://bank.example.test/step', 'access_token' => 'jwt-2', 'authentication_transaction_id' => 'txn-6')));
+        $again   = $gateway->process_payment(7);
+        $charges = $this->charges();
+
+        $this->assertSame('success', $again['result']);
+        $this->assertCount(2, $charges);
+        $this->assertNotSame($charges[0]['args']['headers']['Idempotency-Key'], $charges[1]['args']['headers']['Idempotency-Key']);
+        $this->assertSame('txn-6', json_decode($order->get_meta(WC_Gateway_Paylink::META_CARD_AUTH), true)['authentication_transaction_id']);
+    }
 }

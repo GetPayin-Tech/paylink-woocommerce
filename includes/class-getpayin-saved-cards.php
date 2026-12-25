@@ -320,6 +320,11 @@ trait Paylink_Saved_Cards {
     /**
      * Keep what finishing the challenge needs and send the shopper to the step-up page.
      *
+     * The attempt is closed once the challenge is stored: the invoice can only be finished
+     * through the stored challenge, and GetPayIn sends no event when a shopper walks away from
+     * the bank's page, so an attempt left open would block the saved card on this order for good.
+     * The next try replaces the stored challenge and goes out under a new key.
+     *
      * @param WC_Order         $order Order instance.
      * @param WC_Payment_Token $token The saved card.
      * @param array            $data  Data of the 202 answer.
@@ -340,7 +345,7 @@ trait Paylink_Saved_Cards {
 
         $this->remember_invoice($order, $fields['invoice_id']);
         $order->update_meta_data(self::META_INVOICE_ID, $fields['invoice_id']);
-        $order->delete_meta_data(self::META_CARD_REQUEST);
+        $this->close_card_attempt($order);
         $order->update_meta_data(self::META_CARD_AUTH, (string) wp_json_encode(array_merge($fields, array('card_token' => (string) $token->get_token(), 'state' => $this->order_return_state($order)))));
         $order->save();
         $order->add_order_note(sprintf(
