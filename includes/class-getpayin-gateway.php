@@ -2864,6 +2864,11 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 $this->redirect_after_return($order, false, true);
                 return;
 
+            case 'late':
+                wc_add_notice(__('This order was cancelled before your payment arrived, so it was not applied. If you were charged, the store will look into it.', 'paylink-woocommerce'), 'notice');
+                $this->redirect_after_return($order, false);
+                return;
+
             case 'pending':
                 wc_add_notice(__('Payment is still pending. We will update your order once GetPayIn confirms the result.', 'paylink-woocommerce'), 'notice');
                 $this->redirect_after_return($order, true);
@@ -3056,7 +3061,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * @param string   $status     Status string from GetPayIn.
      * @param string   $source     Notification source (webhook|redirect).
      * @param string   $invoice_id Invoice identifier from GetPayIn.
-     * @return string Normalized result (success|authorized|failed|pending|installment|retry|refunded|unknown).
+     * @return string Normalized result (success|authorized|failed|late|pending|installment|retry|refunded|unknown). `late` is an authorization that came after the order was cancelled or its invoice released.
      */
     private function update_order_status_from_gateway($order, $status, $source, $invoice_id = '') {
         if (!$order instanceof WC_Order) {
@@ -3223,7 +3228,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
             case 'authorized':
                 if (!$order->is_paid() && $this->authorization_is_stale($order, (string) $invoice_id)) {
-                    return 'failed';
+                    return 'late';
                 }
 
                 if (!$order->is_paid()) {

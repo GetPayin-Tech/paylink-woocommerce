@@ -89,4 +89,22 @@ class LateAuthorizedTest extends GatewayTestCase {
         $this->assertSame('on-hold', $order->get_status());
         $this->assertSame('501', $order->get_meta(WC_Gateway_Paylink::META_AUTHORIZED));
     }
+
+    /**
+     * The shopper who comes back from a bank page after the order was cancelled reads a neutral
+     * notice, not "Payment failed. Please try again".
+     */
+    public function test_a_late_authorization_on_return_shows_a_neutral_notice() {
+        $order  = $this->order_with_invoice(10, '501', 'cancelled');
+        $fields = array('success' => '1', 'invoice_id' => '501', 'invoice_status' => 'AUTHORIZED', 'message' => 'ok');
+        $params = $fields + array('signature_v2' => Paylink_Signature::v2('redirect', $fields, self::HASH_TOKEN));
+
+        $redirect = $this->run_return($this->gateway(), $params);
+        $notices  = implode(' | ', array_column($GLOBALS['paylink_test']['notices'], 1));
+
+        $this->assertSame('cancelled', $order->get_status());
+        $this->assertStringContainsString('cancelled before your payment arrived', $notices);
+        $this->assertStringNotContainsString('Payment failed', $notices);
+        $this->assertSame('https://shop.test/checkout/', $redirect);
+    }
 }
