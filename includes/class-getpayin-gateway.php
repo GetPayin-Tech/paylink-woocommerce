@@ -1530,8 +1530,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * @return bool
      */
     private function refused_linked_records($result, array $fields) {
-        $signed   = isset($fields['signed']) && is_array($fields['signed']) ? $fields['signed'] : array();
-        $unsigned = isset($fields['unsigned']) && is_array($fields['unsigned']) ? $fields['unsigned'] : array();
+        $signed = isset($fields['signed']) && is_array($fields['signed']) ? $fields['signed'] : array();
 
         if (!isset($signed['customer_id']) && !isset($signed['items'])) {
             return false;
