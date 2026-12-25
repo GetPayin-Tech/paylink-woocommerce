@@ -2114,6 +2114,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         }
 
         $this->set_pending_refund_state($order, $formatted, 'waiting');
+        $open = $this->count_own_refunds($order, $formatted);
         $order->save();
 
         $result = $this->api()->refund($invoice_id, $formatted, $key);
@@ -2129,7 +2130,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 return new WP_Error('paylink_refund_failed', wp_strip_all_tags($error));
             }
 
-            return $this->refund_answer_lost($order, $formatted, wp_strip_all_tags($error));
+            return $this->refund_answer_lost($order, $formatted, wp_strip_all_tags($error), $open);
         }
 
         $this->forget_pending_refund($order, $formatted);
@@ -2148,16 +2149,18 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     /**
      * The end of a refund call whose answer settles nothing. The order is read again first: the
      * plugin's own `invoice.refunded` webhook may have come while the call was open and used the
-     * marker, which proves GetPayIn took the refund, so WooCommerce keeps its refund (true).
-     * Otherwise the pending record is marked "lost", so a webhook that arrives later is booked
+     * marker, which proves GetPayIn took the refund, so WooCommerce keeps its refund (true). That
+     * proof holds only when this call's marker was the only open one of the amount when the call
+     * started: with two open, the webhook that used one may belong to an earlier refund. Otherwise the pending record is marked "lost", so a webhook that arrives later is booked
      * instead of being taken for the answer to this call, and the merchant gets an error.
      *
      * @param WC_Order $order  Order instance.
      * @param string   $amount Refund amount, two decimals.
      * @param string   $error  Plain-text error of the call.
+     * @param int      $open   Open own-refund markers of this amount when the call started.
      * @return bool|WP_Error
      */
-    private function refund_answer_lost($order, $amount, $error) {
+    private function refund_answer_lost($order, $amount, $error, $open = 1) {
         $current = wc_get_order($order->get_id());
         $order   = $current ? $current : $order;
         $marked  = false;
@@ -2166,7 +2169,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             $marked = $marked || $parts[0] === $amount;
         }
 
-        if (!$marked) {
+        if (!$marked && $open === 1) {
             $this->forget_pending_refund($order, $amount);
             $order->add_order_note(sprintf(
                 /* translators: 1: amount, 2: currency */
@@ -2309,6 +2312,23 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         }
 
         return $taken;
+    }
+
+    /**
+     * How many own-refund markers of this amount are on the order.
+     *
+     * @param WC_Order $order  Order instance.
+     * @param string   $amount Refund amount, two decimals.
+     * @return int
+     */
+    private function count_own_refunds($order, $amount) {
+        $count = 0;
+
+        foreach ($this->fresh_refund_records($order, self::META_OWN_REFUNDS) as $parts) {
+            $count += $parts[0] === $amount ? 1 : 0;
+        }
+
+        return $count;
     }
 
     /**

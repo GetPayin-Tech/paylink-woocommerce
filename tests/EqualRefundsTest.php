@@ -66,4 +66,23 @@ class EqualRefundsTest extends GatewayTestCase {
 
         $this->assertSame(array(), $GLOBALS['paylink_test']['refunds']);
     }
+
+    /**
+     * The first refund's webhook arrives while the second call is lost: the second refund never
+     * reached GetPayIn, so WooCommerce must not keep it.
+     */
+    public function test_first_webhook_during_second_lost_call() {
+        $this->paid_order();
+        $this->answers(200);
+        $this->assertTrue($this->gateway()->process_refund(10, 10, ''));
+
+        $test                                  = $this;
+        $GLOBALS['paylink_test']['http_next'][] = static function () use ($test) {
+            $test->deliver('10.00', '2026-01-01T10:00:00+00:00');
+
+            return new WP_Error('http_request_failed', 'Could not resolve host');
+        };
+
+        $this->assertInstanceOf('WP_Error', $this->gateway()->process_refund(10, 10, ''));
+    }
 }
