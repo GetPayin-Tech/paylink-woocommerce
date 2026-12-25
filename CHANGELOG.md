@@ -80,10 +80,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   next checkout looks them up again.
 - **Products are sent only in currencies with two decimals.** An order in a currency
   such as JPY or KWD is sent as a single amount.
-- **A product price changed in GetPayIn is not charged.** Before an order is sent as
-  products, each product is fetched from GetPayIn and its price and currency compared
+- **A product price changed in GetPayIn is not charged, except for up to five
+  minutes.** Before an order is sent as products, each product is fetched from GetPayIn and its price and currency compared
   with the order's. A difference is corrected, and when it cannot be corrected or the
-  product cannot be checked, the order is sent as a single amount.
+  product cannot be checked, the order is sent as a single amount. What GetPayIn answered
+  is trusted for five minutes per product before it is fetched again, so a price changed
+  in the dashboard can take up to five minutes to be put back.
 - **Customer, product and mandate lookups are signed correctly.** The query string of
   these requests is now percent-encoded, so the signature keeps its `+`, `/` and trailing
   `=` instead of being altered on the way.
@@ -95,7 +97,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **An order paid by installment plan at checkout is updated.** Notifications of a plan
   carry a mandate id, and with WooCommerce Subscriptions active they still reach the
   order: it is held while the plan
-  is active or suspended and completes when the plan is paid in full.
+  is active or suspended and completes when the plan is paid in full. An
+  `installment.plan_completed` notification pays the order only when its invoice status is
+  PAID; with any other status the status decides.
+- **A late authorization on a cancelled order shows a neutral notice.** The shopper who
+  comes back after the order was cancelled sees a notice that says the order was cancelled before the payment arrived.
 - **An authorized payment keeps its order on hold.** The `invoice.authorized` webhook
   reports the invoice as unpaid; the order stays on hold, and an authorization that is
   reversed cancels the order.
@@ -110,12 +116,18 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   status, whatever language the message is in: a payment that turns out paid completes
   the order, and anything else leaves the order as it is and sends the shopper to the
   order's pay page, which reuses the same invoice, with a message that the payment could
-  not be confirmed yet and that the order updates automatically if they were charged.
-- **The payment result is read from the signed fields only.** A browser return or a
-  webhook now names its invoice with `invoice_id` and its status with
-  `invoice_status`, the fields the signature covers, and nothing is read from them
-  before the signature has verified. A return without a valid signature, or on a
-  store without a Hash Token, no longer reaches an order.
+  not be confirmed yet and that the order updates automatically if they were charged. A
+  hosted payment the bank declines arrives as an `invoice.not_paid` notification, which
+  moves the order to Pending, not Failed.
+- **The status check is cached for a minute per invoice.** A return or notification that
+  is sent again many times no longer asks GetPayIn each time, so the store cannot drive
+  itself into GetPayIn's rate limit. A failed check is never kept.
+- **Requests ask GetPayIn for English.** Every API request carries `Accept-Language: en`,
+  so the messages the plugin recognizes do not change with GetPayIn's language.
+- **The order and its status are taken only from the fields the signature covers,
+  after it verifies.** A browser return or a webhook names its invoice with
+  `invoice_id` and its status with `invoice_status`. A return without a valid
+  signature, or on a store without a Hash Token, does not reach an order.
 - **A notification that carries your own order reference now verifies.** The
   version 1 signature of a return or webhook includes `external_reference` after
   `message` whenever the notification carries one, not only for subscriptions.
@@ -123,8 +135,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   Idempotency-Key sent on checkout creation now ends with a short hash of the fields
   sent, so a checkout with changed details (a corrected email or address, or a changed
   plugin setting) gets its own key, while a true retry of the same checkout still
-  reuses the first invoice. GetPayIn refuses a key that is reused with a different
-  request.
+  reuses the first invoice. Depending on the integration, GetPayIn either refuses a
+  key reused with a different request or returns the first invoice again, so a
+  changed checkout needs its own key.
 - **A payment on an earlier GetPayIn invoice of the same order is still matched to
   the order.** When an order's details change and it gets a new invoice, the plugin
   keeps the earlier invoice ids too, so a shopper who pays in a checkout page that
@@ -139,7 +152,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   already paid order reports a payment or a hold, the order note names both
   invoices so one can be refunded or released.
 - **The debug log hides more.** A card token, an auth code and the return state are masked
-  in the logged return and webhook payloads, as signatures are.
+  in the logged return and webhook payloads, as signatures are. Answers from GetPayIn are
+  logged the same way: card tokens, access tokens, bank confirmation links and transaction
+  ids are masked, and a customer's name, email and phone are left out.
 - **Signed values are trimmed the way GetPayIn trims them.** Besides spaces, invisible
   characters such as a no-break space, a zero-width space, a byte order mark, the
   left-to-right and right-to-left marks and an ideographic space are removed from both ends

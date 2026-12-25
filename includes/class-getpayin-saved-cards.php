@@ -402,7 +402,8 @@ trait Paylink_Saved_Cards {
      * on the order is the proof. The transaction id used is the one GetPayIn gave when it paused the
      * charge, not anything posted back, and the order is paid only on GetPayIn's answer. A
      * refusal ends the attempt; an answer that does not say leaves the charge open, so the
-     * return link can be used again.
+     * return link can be used again. The order and the state are checked first, for a paid order
+     * as for any other: a request that fails the check is sent to the checkout page.
      *
      * @return void
      */
@@ -414,15 +415,15 @@ trait Paylink_Saved_Cards {
 
         $auth = $order ? $this->pending_card_authentication($order) : null;
 
-        if ($order && $order->is_paid()) {
-            $this->redirect_after_return($order, true);
-            return;
-        }
-
         if (!$order || $auth === null || !hash_equals((string) $auth['state'], $state)) {
             $this->log('Saved card return refused: the order or the state does not match.', 'error');
             wc_add_notice(__('We could not verify your confirmation. If your payment was completed it will be confirmed shortly.', 'paylink-woocommerce'), 'notice');
             $this->redirect_after_return($order ? $order : false, false);
+            return;
+        }
+
+        if ($order->is_paid()) {
+            $this->redirect_after_return($order, true);
             return;
         }
 

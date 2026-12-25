@@ -624,9 +624,10 @@ class SavedCardsTest extends GatewayTestCase {
     }
 
     /**
-     * An order already paid goes to the thank-you page without another call.
+     * A return that passes the check for an order already paid goes to the thank-you page
+     * without another call.
      */
-    public function test_a_return_for_a_paid_order_makes_no_call() {
+    public function test_a_verified_return_for_a_paid_order_makes_no_call() {
         $order = $this->waiting_order();
         $order->payment_complete('321');
 
@@ -634,6 +635,22 @@ class SavedCardsTest extends GatewayTestCase {
 
         $this->assertSame(array(), $GLOBALS['paylink_test']['http']);
         $this->assertSame($order->get_checkout_order_received_url(), $redirect);
+    }
+
+    /**
+     * A return with the wrong state, or for an order with nothing waiting for the bank, is sent
+     * to the checkout page.
+     */
+    public function test_a_return_that_fails_the_check_goes_to_the_checkout_page() {
+        $order = $this->waiting_order();
+        $order->payment_complete('321');
+
+        $this->assertSame('https://shop.test/checkout/', $this->run_card_return($this->card_gateway(), 'forged'));
+
+        $order->delete_meta_data(WC_Gateway_Paylink::META_CARD_AUTH);
+
+        $this->assertSame('https://shop.test/checkout/', $this->run_card_return($this->card_gateway()));
+        $this->assertSame(array(), $GLOBALS['paylink_test']['http']);
     }
 
     /**
