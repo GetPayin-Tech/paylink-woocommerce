@@ -39,8 +39,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   refund-by-email instructions are gone. A refund made in the GetPayIn dashboard is
   recorded on the order too, and a refund the plugin made itself is not recorded twice.
   When the answer to a refund is lost (a timeout, for example) and you try again for the
-  same amount, the retry reuses the first request's key, so the customer is never refunded
-  twice.
+  same amount, the retry reuses the first request's key, so GetPayIn answers with the first
+  refund instead of taking the money out again. The key is kept after any failed answer and
+  forgotten after a success or a day. When the answer was lost but GetPayIn's notification
+  of the refund arrives, the refund is recorded on the order with a note, and a retry of that
+  amount is then refused here instead of being sent. Until that notification arrives,
+  WooCommerce shows the refund as failed.
 
 - **A warning when webhooks cannot arrive.** GetPayIn delivers webhooks only to a public
   https address and does not follow redirects. The settings screen now warns when the
@@ -64,10 +68,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   signed `card_token.created` webhook. Paying with a saved card prepares 3-D Secure,
   charges with an Idempotency-Key (made of the order, the card, the amount and an
   attempt number, so a declined card can be tried again under a new key). When the answer
-  to a charge is lost, paying again sends the same request again, with the same key, so the
-  card is never charged twice and an order whose first request never arrived can still be
-  paid), sends the shopper to the bank's confirmation page
-  when it is asked for, and finishes the charge on return. Deleting a saved card in My
+  to a charge is lost, paying again sends the same request again, with the same key, and
+  GetPayIn answers with the result of the first charge or, when the first request never
+  arrived, charges for the first time. A few minutes after a lost answer the plugin also
+  sends the request again in the background (WP-Cron, a few times with growing waits): a
+  paid answer completes the order, a decline lets the shopper try again, and when GetPayIn
+  still has not answered a note is left on the order. A timeout, a conflict or a rate limit
+  is never treated as a decline. The shopper may try again with the same card. The plugin sends the shopper to the bank's
+  confirmation page when it is asked for, and finishes the charge on return. Deleting a saved card in My
   account revokes it at GetPayIn. Needs the Capture payment action, and the webhook URL
   registered in the GetPayIn dashboard: the result of a saved-card charge is sent only
   there, even when Callback URLs is on.

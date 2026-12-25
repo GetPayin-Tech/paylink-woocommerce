@@ -253,8 +253,12 @@ Paying with a saved card asks GetPayIn to prepare 3-D Secure and then charges th
 When the bank wants the shopper to confirm, the shopper is taken to the bank's page and
 back to your store, and the payment is finished then. The order is paid only on
 GetPayIn's answer or a verified webhook. A charge GetPayIn does not answer is not
-treated as a decline: the order stays as it is and the shopper is asked not to pay
-again. Deleting a saved card in **My account** revokes it at GetPayIn.
+treated as a decline: the order stays as it is, the shopper may try again with the same
+card, and the plugin also sends the same request again in the background a few minutes
+later (WP-Cron, up to five times, with growing waits). Every send carries the same
+Idempotency-Key, so GetPayIn answers with the result of the first charge instead of
+charging again. If it still has not answered, a note is left on the order: check it in
+GetPayIn before taking another payment. Deleting a saved card in **My account** revokes it at GetPayIn.
 
 The result of a saved-card charge is sent only to the webhook URL registered in the
 GetPayIn dashboard, never to the per-request webhook URL. Register
@@ -269,7 +273,12 @@ refuses the request and the plugin sends the checkout again without saving the c
 Use the **Refund** button on the order, in full or for part of the amount. The
 plugin asks GetPayIn to return the money to the shopper's card (the amount is in the
 order currency, in major units) and records the refund on the order. A refund made
-in the GetPayIn dashboard is recorded on the order as well. Refunds need a payment
+in the GetPayIn dashboard is recorded on the order as well. If the answer is lost (a
+timeout, for example), WooCommerce shows an error and drops its refund. Trying again
+for the same amount within a day sends the same Idempotency-Key, so GetPayIn answers
+with the first refund instead of refunding again. If GetPayIn's notification of that
+refund arrives first, it is recorded on the order with a note, and a retry of that
+amount is refused with a message instead of being sent. Refunds need a payment
 method that supports them on your GetPayIn account.
 
 ## API reference
