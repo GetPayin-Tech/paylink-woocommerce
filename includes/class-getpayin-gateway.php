@@ -3089,7 +3089,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      *
      * Fails closed: without a Hash Token, without a signature, or with one that does not
      * verify, nothing is returned and the caller must not touch an order. A `signature_v2`
-     * on the callback must verify; `signature` (version 1) is checked only when there is none.
+     * on the callback must verify; `signature` (version 1) is checked only when there is none. A
+     * callback verified by version 1 alone is trusted for its four core fields only.
      *
      * @param array  $params  Decoded callback payload (browser return or webhook).
      * @param string $context Paylink_Signature::CONTEXT_REDIRECT or CONTEXT_WEBHOOK.
@@ -3098,6 +3099,10 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     private function verified_callback(array $params, $context) {
         if (!Paylink_Signature::verify_callback($context, $params, (string) $this->hash_token)) {
             return null;
+        }
+
+        if (!array_key_exists('signature_v2', $params)) {
+            $params = array_intersect_key($params, array_flip(array_merge(Paylink_Signature::CORE_FIELDS, array('signature'))));
         }
 
         $normalized          = $this->normalize_gateway_payload($params);

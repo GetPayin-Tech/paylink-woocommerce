@@ -103,6 +103,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **An order paid twice gets a note.** When a second GetPayIn invoice of an
   already paid order reports a payment or a hold, the order note names both
   invoices so one can be refunded or released.
+- **Stricter checks on payment notifications.** A notification that carries only the old
+  `signature` is accepted only when its result fields have the shape GetPayIn sends, and
+  is trusted for the invoice and its status, not for any extra field.
 
 ## [1.2.0]
 

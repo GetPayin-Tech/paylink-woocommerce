@@ -43,6 +43,26 @@ class Paylink_Signature {
     const CORE_FIELDS = array('success', 'invoice_id', 'invoice_status', 'message');
 
     /**
+     * The values `invoice_status` takes: the invoice's paid status, or its authorization status
+     * in capitals while it is unpaid. No value is the start of another, so where the status ends
+     * and the message begins is fixed.
+     *
+     * @var string[]
+     */
+    const INVOICE_STATUSES = array(
+        'UNPAID',
+        'PARTIALLY_PAID',
+        'PARTIALLY_CAPTURED',
+        'PAID',
+        'VOIDED',
+        'REVERSED',
+        'REFUNDED',
+        'PARTIALLY_REFUNDED',
+        'AUTHORIZED',
+        'CAPTURED',
+    );
+
+    /**
      * Fields a webhook signs after the core four, when its body carries them: the subscription
      * block, the card-saving block and the merchant's own reference. Version 1 takes them in the
      * order they appear in the body.
@@ -293,10 +313,37 @@ class Paylink_Signature {
     }
 
     /**
+     * Whether the fields version 1 joins without a separator have the shape GetPayIn always
+     * sends them in. `success` is exactly 0 or 1, `invoice_id` is digits only and
+     * `invoice_status` is one of the known statuses, so the signed text names one invoice and
+     * one status. The free text
+     * after them (`message` and the extras) cannot be pinned, which is why a version 1 callback
+     * is trusted for those four values only.
+     *
+     * @param array $params Received callback parameters.
+     * @return bool
+     */
+    public static function v1_shape_ok(array $params) {
+        foreach (array('success', 'invoice_id', 'invoice_status') as $name) {
+            if (!isset($params[$name]) || !is_scalar($params[$name])) {
+                return false;
+            }
+        }
+
+        $success = self::stringify($params['success']);
+        $status  = self::stringify($params['invoice_status']);
+
+        return ($success === '0' || $success === '1')
+            && preg_match('/\A[0-9]+\z/', self::stringify($params['invoice_id'])) === 1
+            && in_array($status, self::INVOICE_STATUSES, true);
+    }
+
+    /**
      * Whether a received browser return or webhook carries a valid signature.
      *
      * When `signature_v2` is present it must verify, and a bad one is refused even if
-     * `signature` would have matched. Version 1 is accepted only when version 2 is absent. A
+     * `signature` would have matched. Version 1 is accepted only when version 2 is absent and the
+     * fields it joins have their fixed shape (see {@see v1_shape_ok()}). A
      * webhook's version 2 text also covers its `event`, which version 1 leaves out; a webhook
      * without one cannot verify under version 2.
      *
@@ -333,7 +380,7 @@ class Paylink_Signature {
 
         $received = isset($params['signature']) && is_string($params['signature']) ? $params['signature'] : '';
 
-        if ($received === '') {
+        if ($received === '' || !self::v1_shape_ok($params)) {
             return false;
         }
 
