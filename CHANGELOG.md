@@ -62,7 +62,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **Saved cards (off by default).** Logged-in shoppers can save the card they pay with
   and pay with it later. The card is kept as a WooCommerce payment token only from the
   signed `card_token.created` webhook. Paying with a saved card prepares 3-D Secure,
-  charges with an Idempotency-Key, sends the shopper to the bank's confirmation page
+  charges with an Idempotency-Key (made of the order, the card, the amount and an
+  attempt number, so a retry after a lost answer is never charged twice and a declined
+  card can be tried again; while an attempt has no answer the order takes no new
+  saved-card charge), sends the shopper to the bank's confirmation page
   when it is asked for, and finishes the charge on return. Deleting a saved card in My
   account revokes it at GetPayIn. Needs the Capture payment action.
 

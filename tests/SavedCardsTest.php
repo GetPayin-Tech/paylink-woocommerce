@@ -335,15 +335,121 @@ class SavedCardsTest extends GatewayTestCase {
     }
 
     /**
-     * The same order and request give the same key; another card or amount gives another.
+     * The key follows the order, the card, the amount, the currency and the attempt, and nothing
+     * that changes on every request.
      */
     public function test_the_idempotency_key_follows_the_request() {
+        $this->order_of_user();
+        $token   = $this->saved_token();
+        $other   = $this->saved_token(4);
         $gateway = $this->card_gateway();
         $order   = new WC_Order(7);
-        $signed  = array('card_token' => 'tok_abc', 'price' => '100.00');
+        $signed  = array('card_token' => 'tok_abc', 'price' => '100.00', 'currency' => 'EGP', 'authentication_reference_id' => 'ref-1');
+        $key     = function ($t, array $fields, $attempt) use ($gateway, $order) {
+            return $this->call($gateway, 'build_charge_idempotency_key', array($order, $t, $fields, $attempt));
+        };
 
-        $this->assertSame($this->call($gateway, 'build_charge_idempotency_key', array($order, $signed)), $this->call($gateway, 'build_charge_idempotency_key', array($order, array_reverse($signed, true))));
-        $this->assertNotSame($this->call($gateway, 'build_charge_idempotency_key', array($order, $signed)), $this->call($gateway, 'build_charge_idempotency_key', array($order, array('card_token' => 'tok_abc', 'price' => '101.00'))));
+        $this->assertSame($key($token, $signed, 1), $key($token, array_merge($signed, array('authentication_reference_id' => 'ref-2', 'card_token' => 'tok_new')), 1));
+        $this->assertNotSame($key($token, $signed, 1), $key($token, array_merge($signed, array('price' => '101.00')), 1));
+        $this->assertNotSame($key($token, $signed, 1), $key($token, array_merge($signed, array('currency' => 'USD')), 1));
+        $this->assertNotSame($key($token, $signed, 1), $key($other, $signed, 1));
+        $this->assertNotSame($key($token, $signed, 1), $key($token, $signed, 2));
+        $this->assertLessThanOrEqual(64, strlen($key($token, $signed, 1)));
+    }
+
+    /**
+     * Charges sent for an order, in order.
+     *
+     * @return array
+     */
+    private function charges() {
+        return array_values(array_filter($GLOBALS['paylink_test']['http'], static function ($call) {
+            return strpos($call['url'], 'tokens/charge') !== false;
+        }));
+    }
+
+    /**
+     * A charge whose answer was lost is not sent again: the shopper is told it is being
+     * confirmed, and no call goes out.
+     */
+    public function test_a_retry_after_a_lost_answer_sends_no_second_charge() {
+        $order = $this->order_of_user();
+        $this->saved_token();
+        $_POST['wc-paylink-payment-token'] = '3';
+        $gateway = $this->card_gateway();
+
+        $this->queue(200, array('data' => array('reference_id' => 'ref-1')));
+        $GLOBALS['paylink_test']['http_next'][] = new WP_Error('timeout', 'cURL error 28');
+        $gateway->process_payment(7);
+
+        $this->assertSame('1', $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
+        $calls = count($GLOBALS['paylink_test']['http']);
+
+        $second = $gateway->process_payment(7);
+
+        $this->assertSame('failure', $second['result']);
+        $this->assertStringContainsString('being confirmed', $second['messages']);
+        $this->assertCount($calls, $GLOBALS['paylink_test']['http']);
+        $this->assertCount(1, $this->charges());
+    }
+
+    /**
+     * After a definite decline the next attempt goes out under a new key, even without the 3-D
+     * Secure setup, and the attempt number is kept on the order before the first request.
+     */
+    public function test_a_declined_card_can_be_tried_again_under_a_new_key() {
+        $order = $this->order_of_user();
+        $this->saved_token();
+        $_POST['wc-paylink-payment-token'] = '3';
+        $gateway = $this->card_gateway();
+
+        $this->queue(500, array());
+        $this->queue(422, array('success' => false, 'message' => 'Insufficient funds.'));
+        $gateway->process_payment(7);
+
+        $this->assertSame('2', $order->get_meta(WC_Gateway_Paylink::META_CARD_ATTEMPT));
+        $this->assertSame('', (string) $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
+
+        $this->queue(500, array());
+        $this->queue(201, array('data' => array('invoice_id' => 900, 'paid_status' => 'PAID')));
+        $second = $gateway->process_payment(7);
+
+        $charges = $this->charges();
+
+        $this->assertSame('success', $second['result']);
+        $this->assertCount(2, $charges);
+        $this->assertNotSame($charges[0]['args']['headers']['Idempotency-Key'], $charges[1]['args']['headers']['Idempotency-Key']);
+    }
+
+    /**
+     * Two sends of one attempt, with a different 3-D Secure reference each, carry the same key.
+     */
+    public function test_one_attempt_keeps_its_key_across_setup_references() {
+        $this->order_of_user();
+        $token   = $this->saved_token();
+        $gateway = $this->card_gateway();
+        $order   = new WC_Order(7);
+        $one     = array('price' => '100.00', 'currency' => 'EGP', 'authentication_reference_id' => 'ref-1');
+        $two     = array('price' => '100.00', 'currency' => 'EGP', 'authentication_reference_id' => 'ref-2');
+
+        $this->assertSame(
+            $this->call($gateway, 'build_charge_idempotency_key', array($order, $token, $one, 1)),
+            $this->call($gateway, 'build_charge_idempotency_key', array($order, $token, $two, 1))
+        );
+    }
+
+    /**
+     * A failed notification closes the open attempt, so the shopper may pay again.
+     */
+    public function test_a_failed_order_closes_the_open_attempt() {
+        $order = $this->order_of_user();
+        $order->update_meta_data(WC_Gateway_Paylink::META_CARD_OPEN, '1');
+        $order->update_meta_data(WC_Gateway_Paylink::META_CARD_ATTEMPT, '1');
+
+        $this->call($this->card_gateway(), 'update_order_status_from_gateway', array($order, 'failed', 'webhook', '55'));
+
+        $this->assertSame('', (string) $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
+        $this->assertSame('2', $order->get_meta(WC_Gateway_Paylink::META_CARD_ATTEMPT));
     }
 
     /**

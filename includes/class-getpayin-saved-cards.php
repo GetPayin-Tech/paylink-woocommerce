@@ -108,17 +108,33 @@ trait Paylink_Saved_Cards {
      *
      * The device is prepared for 3-D Secure first; when that fails the charge goes out without
      * it, as the issuer may still accept it. The charge carries an Idempotency-Key made of the
-     * order and a hash of the request, so a repeat of the same request never charges twice.
+     * order key, the card, the amount, the currency and an attempt number kept on the order
+     * before the request is sent. The attempt number goes up only after a definite decline, so
+     * a request sent again after a lost answer keeps its key, and a declined card can be tried
+     * again under a new one. The 3-D Secure setup reference is not part of the key.
      *
-     * An answer that says nothing about whether money moved (no answer, a server error, a repeat
-     * of a request under another body) leaves the order as it is and tells the shopper not to pay
-     * again until GetPayIn reports a result.
+     * An attempt that has no answer yet (no answer, a server error, a charge waiting for the
+     * bank, a repeat of a request under another body) leaves the order as it is. While it is
+     * open no new saved-card charge is sent for the order and the shopper is told the payment is
+     * being confirmed. It is closed by a decline, or by GetPayIn reporting the order failed.
      *
      * @param WC_Order         $order Order instance.
      * @param WC_Payment_Token $token The saved card.
      * @return array process_payment result.
      */
     private function process_saved_card_payment($order, $token) {
+        if ((string) $order->get_meta(self::META_CARD_OPEN) === '1') {
+            $this->log(sprintf('Saved card charge for order #%d refused: an earlier attempt has no answer yet.', $order->get_id()), 'warning');
+
+            return $this->payment_failure(__('Your payment is being confirmed with the bank. Please do not pay again: your order will update as soon as GetPayIn confirms the result.', 'paylink-woocommerce'));
+        }
+
+        $attempt = max(1, (int) $order->get_meta(self::META_CARD_ATTEMPT));
+
+        $order->update_meta_data(self::META_CARD_ATTEMPT, (string) $attempt);
+        $order->update_meta_data(self::META_CARD_OPEN, '1');
+        $order->save();
+
         $reference = $this->order_reference($order);
         $state     = $this->order_return_state($order);
         $signed    = array(
@@ -144,7 +160,7 @@ trait Paylink_Saved_Cards {
             $signed['authentication_reference_id'] = (string) $setup['data']['reference_id'];
         }
 
-        $result = $this->api()->token_charge($signed, $this->build_charge_idempotency_key($order, $signed));
+        $result = $this->api()->token_charge($signed, $this->build_charge_idempotency_key($order, $token, $signed, $attempt));
         $status = isset($result['status']) ? (int) $result['status'] : 0;
 
         if (!empty($result['ok']) && $status === 202) {
@@ -159,17 +175,44 @@ trait Paylink_Saved_Cards {
     }
 
     /**
-     * The Idempotency-Key of a saved-card charge: the order key and a short hash of the request
-     * sent (sorted, without the token and the signatures). At most 64 characters.
+     * The Idempotency-Key of a saved-card charge: the order key and a short hash of the order
+     * key, the card's id, the amount, the currency and the attempt number. What changes on every
+     * request, such as the 3-D Secure setup reference or the card's token string, is left out, so
+     * a charge sent again after a lost answer is the same request. At most 64 characters.
      *
-     * @param WC_Order $order  Order instance.
-     * @param array    $signed The signed fields sent.
+     * @param WC_Order         $order   Order instance.
+     * @param WC_Payment_Token $token   The saved card.
+     * @param array            $signed  The signed fields sent.
+     * @param int              $attempt Attempt number kept on the order.
      * @return string
      */
-    private function build_charge_idempotency_key($order, array $signed) {
-        ksort($signed);
+    private function build_charge_idempotency_key($order, $token, array $signed, $attempt) {
+        $parts = array(
+            (string) $order->get_order_key(),
+            (string) $token->get_id(),
+            isset($signed['price']) ? (string) $signed['price'] : '',
+            isset($signed['currency']) ? (string) $signed['currency'] : '',
+            (string) (int) $attempt,
+        );
 
-        return substr('wc_charge_' . $order->get_order_key(), 0, 44) . '_' . substr(hash('sha256', (string) wp_json_encode($signed)), 0, 16);
+        return substr('wc_charge_' . $order->get_order_key(), 0, 44) . '_' . substr(hash('sha256', implode('|', $parts)), 0, 16);
+    }
+
+    /**
+     * Close the open saved-card attempt of an order and move to the next attempt number, so the
+     * next charge goes out under a new Idempotency-Key. Called only when GetPayIn definitely
+     * refused the charge or reported the order failed.
+     *
+     * @param WC_Order $order Order instance.
+     * @return void
+     */
+    private function close_card_attempt($order) {
+        if ((string) $order->get_meta(self::META_CARD_OPEN) !== '1') {
+            return;
+        }
+
+        $order->delete_meta_data(self::META_CARD_OPEN);
+        $order->update_meta_data(self::META_CARD_ATTEMPT, (string) (max(1, (int) $order->get_meta(self::META_CARD_ATTEMPT)) + 1));
     }
 
     /**
@@ -234,9 +277,11 @@ trait Paylink_Saved_Cards {
      *
      * A 422 under `idempotency_key`, or one that says the charge was already submitted under the
      * same key, means GetPayIn already has a charge under this key (possibly paid), and a
-     * missing answer or a server error leaves it unknown whether the card was charged. None of them is a decline: the order is left as it is and the shopper is
-     * told not to pay again. Any other refusal is a decline or a rejected request, and the
-     * shopper sees GetPayIn's reason.
+     * missing answer or a server error leaves it unknown whether the card was charged. None of
+     * them is a decline: the order is left as it is, the attempt stays open (the invoice id is
+     * kept when the answer names one) and the shopper is told not to pay again. Any other refusal
+     * is a decline or a rejected request: the attempt is closed and the shopper sees GetPayIn's
+     * reason.
      *
      * @param WC_Order $order  Order instance.
      * @param array    $result Result of Paylink_Api::token_charge().
@@ -249,12 +294,21 @@ trait Paylink_Saved_Cards {
 
         if ($status === 0 || $status >= 500 || isset($errors['idempotency_key']) || stripos($message, 'idempotency') !== false) {
             $this->log(sprintf('Saved card charge for order #%d has an unknown outcome (HTTP %d): %s', $order->get_id(), $status, $message), 'warning');
+
+            if (isset($result['data']['invoice_id']) && is_scalar($result['data']['invoice_id']) && (string) $order->get_meta(self::META_INVOICE_ID) === '') {
+                $this->remember_invoice($order, (string) $result['data']['invoice_id']);
+                $order->update_meta_data(self::META_INVOICE_ID, (string) $result['data']['invoice_id']);
+            }
+
+            $order->save();
             $order->add_order_note(__('GetPayIn did not confirm the saved card charge. Do not take another payment for this order until it reports a result.', 'paylink-woocommerce'));
 
             return $this->payment_failure(__('We could not confirm your payment with the bank. Please do not pay again: your order will update as soon as GetPayIn confirms the result.', 'paylink-woocommerce'));
         }
 
         $this->log(sprintf('Saved card charge for order #%d was refused (HTTP %d): %s', $order->get_id(), $status, $message), 'warning');
+        $this->close_card_attempt($order);
+        $order->save();
 
         return $this->payment_failure(sprintf(
             /* translators: %s: error detail from the gateway */

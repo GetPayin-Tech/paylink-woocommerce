@@ -44,6 +44,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const CARD_STEPUP_ROUTE     = 'paylink_card_stepup';
     const META_CARD_AUTH        = '_paylink_card_authentication';
     const META_TOKENIZE         = '_paylink_tokenize';
+    const META_CARD_ATTEMPT     = '_paylink_card_attempt';
+    const META_CARD_OPEN        = '_paylink_card_attempt_open';
 
     /**
      * How long, in seconds, a refund the plugin sent stays remembered: the Idempotency-Key of a
@@ -2931,6 +2933,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             case 'canceled':
             case 'cancelled':
                 if (!$order->is_paid()) {
+                    $this->close_card_attempt($order);
                     $order->delete_meta_data(self::META_CHECKOUT_URL);
                     $order->delete_meta_data(self::META_CHECKOUT_EXPIRES);
                     $order->update_status('failed', sprintf(
