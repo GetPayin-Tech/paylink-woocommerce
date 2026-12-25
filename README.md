@@ -227,8 +227,12 @@ found or created: a customer problem never stops a checkout.
 
 All the stores of one GetPayIn company share one list of customers and products, so each
 reference starts with an id of this store (eight letters and digits, made once and kept in
-the `getpayin_site_id` option). Do not delete that option: references made without it would
-create the customers and products again.
+the `getpayin_site_id` option). Do not delete that option on a live store: references made
+without it would create the customers and products again. A copy of a store (a staging site,
+for example) that uses the same GetPayIn company copies the option too, and then both
+stores use one id and name the same customers and products. Delete the `getpayin_site_id`
+option once on the copy, before it takes a payment; it makes its own id on its next
+request.
 
 ### Send order lines as GetPayIn products
 
