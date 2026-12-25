@@ -2333,9 +2333,10 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
     /**
      * Whether a failed refund call got an answer from GetPayIn that settles it: a refusal, not
-     * a lost connection, a timeout, a server error, a rate limit (429), a conflict (409) or the
-     * 422 that says another operation is in progress, where the refund may have been taken or
-     * may still be taken.
+     * a lost connection, a timeout, a server error, a rate limit (429), a conflict (409), the
+     * 422 that says another operation is in progress, or the 422 that says the refund was sent to
+     * the bank but could not be confirmed, where the refund may have been taken or may still be
+     * taken.
      *
      * @param array $result Result of Paylink_Api::refund().
      * @return bool
@@ -2348,7 +2349,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             return false;
         }
 
-        return stripos($message, 'in progress') === false;
+        return stripos($message, 'in progress') === false && stripos($message, 'could not be confirmed') === false;
     }
 
     /**

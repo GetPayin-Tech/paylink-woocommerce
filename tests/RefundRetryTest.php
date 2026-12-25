@@ -252,7 +252,8 @@ class RefundRetryTest extends GatewayTestCase {
     public function unsettled_answers() {
         return array(
             'rate limit'     => array(429, 'Too many requests. Please slow down and retry shortly.'),
-            'unconfirmed'    => array(409, 'This refund was already sent to the bank but could not be confirmed'),
+            'unconfirmed'    => array(422, 'This refund was already sent to the bank but could not be confirmed, so the customer may already have it. Check the pay request before refunding again.'),
+            'conflict'       => array(409, 'This refund was already sent to the bank but could not be confirmed'),
             'in progress'    => array(422, 'Another operation is in progress for this invoice.'),
         );
     }
