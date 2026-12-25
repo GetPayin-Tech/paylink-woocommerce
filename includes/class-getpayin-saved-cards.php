@@ -319,10 +319,81 @@ trait Paylink_Saved_Cards {
     }
 
     /**
-     * Record a charge that GetPayIn answered 201 and say how it ended.
+     * What is wrong with the amount or currency a paid saved card answer reports, or an empty
+     * string when it matches the order or the answer carries none.
+     *
+     * The charge answer and the answer that finishes 3-D Secure name `amount` (the invoice total
+     * in hundredths of the currency) and `currency`. The status check, the browser return and the
+     * webhooks name neither, so for them there is nothing to compare. An answer that omits the
+     * fields is not refused; one that sends a value
+     * that is not the order's is.
      *
      * @param WC_Order $order Order instance.
-     * @param array    $data  Data of the answer: invoice_id, paid_status.
+     * @param array    $data  Data of the answer.
+     * @return string Reason for the merchant note, or an empty string.
+     */
+    private function card_answer_mismatch($order, array $data) {
+        $currency = strtoupper((string) $order->get_currency());
+
+        if (isset($data['currency']) && (!is_string($data['currency']) || strtoupper($data['currency']) !== $currency)) {
+            return sprintf(
+                /* translators: 1: currency GetPayIn charged, 2: currency of the order */
+                __('GetPayIn charged in %1$s, but the order is in %2$s.', 'paylink-woocommerce'),
+                is_scalar($data['currency']) ? (string) $data['currency'] : '?',
+                $currency
+            );
+        }
+
+        if (!isset($data['amount'])) {
+            return '';
+        }
+
+        $expected = Paylink_Money::to_minor($order->get_total(), $currency);
+
+        if ($expected === null) {
+            return '';
+        }
+
+        $paid = is_int($data['amount']) || (is_string($data['amount']) && ctype_digit($data['amount'])) ? (int) $data['amount'] : null;
+
+        if ($paid === $expected) {
+            return '';
+        }
+
+        return sprintf(
+            /* translators: 1: amount GetPayIn charged in hundredths, 2: order total in hundredths, 3: currency */
+            __('GetPayIn charged %1$s, but the order total is %2$s (amounts in hundredths of %3$s).', 'paylink-woocommerce'),
+            is_scalar($data['amount']) ? (string) $data['amount'] : '?',
+            (string) $expected,
+            $currency
+        );
+    }
+
+    /**
+     * Put an order whose paid amount does not match its total on hold, with a note for the
+     * merchant, and leave it unpaid. The invoice is kept so the merchant can find the charge.
+     *
+     * @param WC_Order $order      Order instance.
+     * @param string   $invoice_id Invoice of the charge.
+     * @param string   $mismatch   What differs.
+     * @return void
+     */
+    private function hold_for_amount_mismatch($order, $invoice_id, $mismatch) {
+        $this->log(sprintf('Saved card charge for order #%d was paid with a different amount: %s', $order->get_id(), $mismatch), 'error');
+        $order->update_status('on-hold', sprintf(
+            /* translators: 1: what differs, 2: invoice id */
+            __('The order was not completed. %1$s Check invoice %2$s in GetPayIn before shipping.', 'paylink-woocommerce'),
+            $mismatch,
+            $invoice_id
+        ));
+    }
+
+    /**
+     * Record a charge that GetPayIn answered 201 and say how it ended. A paid charge for an
+     * amount or currency other than the order's puts the order on hold instead of completing it.
+     *
+     * @param WC_Order $order Order instance.
+     * @param array    $data  Data of the answer: invoice_id, paid_status, and amount and currency.
      * @return array process_payment result.
      */
     private function finish_card_charge($order, array $data) {
@@ -333,6 +404,15 @@ trait Paylink_Saved_Cards {
         $order->update_meta_data(self::META_INVOICE_ID, $invoice_id);
         $order->delete_meta_data(self::META_CARD_REQUEST);
         $order->save();
+
+        $mismatch = $paid === 'PAID' && !$order->is_paid() ? $this->card_answer_mismatch($order, $data) : '';
+
+        if ($mismatch !== '') {
+            $this->hold_for_amount_mismatch($order, $invoice_id, $mismatch);
+            $order->save();
+
+            return array('result' => 'success', 'redirect' => $order->get_checkout_order_received_url());
+        }
 
         $this->update_order_status_from_gateway($order, $paid === 'PAID' ? 'PAID' : 'pending', 'saved card', $invoice_id);
 
@@ -788,6 +868,17 @@ trait Paylink_Saved_Cards {
         if (!empty($result['ok'])) {
             $order->delete_meta_data(self::META_CARD_AUTH);
             $paid = isset($result['data']['paid_status']) && is_scalar($result['data']['paid_status']) ? strtoupper((string) $result['data']['paid_status']) : '';
+
+            $mismatch = $paid === 'PAID' && isset($result['data']) && is_array($result['data']) ? $this->card_answer_mismatch($order, $result['data']) : '';
+
+            if ($mismatch !== '') {
+                $this->hold_for_amount_mismatch($order, (string) $auth['invoice_id'], $mismatch);
+                $order->save();
+                wc_add_notice(__('Your payment was received. We are checking it and will update your order.', 'paylink-woocommerce'), 'notice');
+
+                return array('thank_you' => true, 'payment_page' => false);
+            }
+
             $this->update_order_status_from_gateway($order, $paid === 'PAID' ? 'PAID' : 'pending', 'saved card', $auth['invoice_id']);
             $order->save();
             wc_add_notice($paid === 'PAID' ? __('Payment confirmed successfully.', 'paylink-woocommerce') : __('Payment is still pending. We will update your order once GetPayIn confirms the result.', 'paylink-woocommerce'), $paid === 'PAID' ? 'success' : 'notice');
