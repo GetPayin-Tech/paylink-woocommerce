@@ -1112,13 +1112,39 @@ class SavedCardsTest extends GatewayTestCase {
     }
 
     /**
-     * The background resend does nothing for an order whose attempt is closed or already paid.
+     * The background resend does nothing for an order whose attempt is closed.
      */
-    public function test_the_background_resend_skips_a_settled_order() {
+    public function test_the_background_resend_skips_a_closed_attempt() {
         $order = $this->order_of_user();
         $order->update_meta_data(WC_Gateway_Paylink::META_CARD_OPEN, '');
         $this->card_gateway()->run_card_resend(7);
 
         $this->assertSame(array(), $GLOBALS['paylink_test']['http']);
+    }
+
+    /**
+     * A paid order is never sent again.
+     */
+    public function test_the_background_resend_skips_a_paid_order() {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+        $order->update_status('processing');
+        $gateway->run_card_resend(7);
+
+        $this->assertCount(1, $this->charges());
+    }
+
+    /**
+     * A failed order can still be paid, so the background resend goes ahead.
+     */
+    public function test_the_background_resend_still_sends_for_a_failed_order() {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+        $order->update_status('failed');
+        $this->queue(201, array('data' => array('invoice_id' => 900, 'paid_status' => 'PAID')));
+        $gateway->run_card_resend(7);
+
+        $this->assertCount(2, $this->charges());
+        $this->assertSame('processing', $order->get_status());
     }
 }

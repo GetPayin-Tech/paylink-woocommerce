@@ -415,8 +415,9 @@ trait Paylink_Saved_Cards {
     /**
      * Send the kept request of an order again from WP-Cron, under the same key (GetPayIn answers
      * with the first charge's result, or charges for the first time when the first request never
-     * arrived). A paid answer completes the order; a decline closes the attempt; an answer that
-     * says nothing schedules another try later, up to CARD_RESEND_MAX tries, and then leaves a
+     * arrived). An order that is no longer waiting for payment (cancelled, refunded) is not
+     * sent, and a note asks the merchant to check GetPayIn. A paid answer completes the order; a
+     * decline closes the attempt; an answer that says nothing schedules another try later, up to CARD_RESEND_MAX tries, and then leaves a
      * note for the merchant. A charge that needs the shopper's bank is left open: the shopper
      * is taken to the bank when they pay again.
      *
@@ -428,6 +429,13 @@ trait Paylink_Saved_Cards {
         $request = $order ? $this->kept_card_request($order) : null;
 
         if (!$order || $request === null || (string) $order->get_meta(self::META_CARD_OPEN) !== '1' || $order->is_paid()) {
+            return;
+        }
+
+        if (!$order->needs_payment()) {
+            $order->add_order_note(__('The saved card charge was not sent again in the background because the order is no longer waiting for payment. Look at the order in GetPayIn before taking another payment.', 'paylink-woocommerce'));
+            $order->save();
+
             return;
         }
 

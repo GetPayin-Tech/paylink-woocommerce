@@ -63,6 +63,10 @@ class WC_Order {
         return in_array($this->status, array('processing', 'completed'), true);
     }
 
+    public function needs_payment() {
+        return in_array($this->status, array('pending', 'failed'), true);
+    }
+
     public function get_transaction_id() {
         return $this->txn;
     }
