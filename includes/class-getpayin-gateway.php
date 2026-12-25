@@ -3909,7 +3909,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             return '';
         }
 
-        $sensitive = array('signature', 'signature_v2', 'signatureValue', 'sign', 'token', 'hash_token', 'public_token', 'authorization', 'card_token', 'auth_code', 'state', 'return_state');
+        $sensitive = array('signature', 'signature_v2', 'signaturevalue', 'sign', 'token', 'hash_token', 'public_token', 'authorization', 'card_token', 'auth_code', 'state', 'return_state');
         $copy      = array();
 
         foreach ($payload as $key => $value) {

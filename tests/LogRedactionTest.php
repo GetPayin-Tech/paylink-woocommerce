@@ -32,6 +32,16 @@ class LogRedactionTest extends GatewayTestCase {
     }
 
     /**
+     * The `signatureValue` key is masked whatever its case.
+     */
+    public function test_signature_value_is_redacted() {
+        $logged = $this->call($this->gateway(), 'redact_payload_for_log', array(array('signatureValue' => 'sig-value-abcdef123456', 'invoice_id' => '501')));
+
+        $this->assertStringNotContainsString('sig-value-abcdef123456', $logged);
+        $this->assertStringContainsString('501', $logged);
+    }
+
+    /**
      * The log lines an API client wrote while making calls.
      *
      * @param callable $call Receives the client and makes the calls.
