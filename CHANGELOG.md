@@ -73,9 +73,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **A payment GetPayIn is still confirming is no longer reported as failed.** When the
   bank's answer is lost, GetPayIn holds the payment and sends the shopper back with an
   unpaid result, the same as a decline. The plugin now asks GetPayIn for the invoice
-  status first: a payment that turns out paid completes the order, and a payment that
-  is held, or whose status cannot be had, keeps the order pending and tells the
-  shopper to wait and not pay again. A real decline still invites another try.
+  status, whatever language the message is in: a payment that turns out paid completes
+  the order, and anything else leaves the order as it is and sends the shopper to the
+  order's pay page, which reuses the same invoice, with a message that the payment could
+  not be confirmed yet and that the order updates automatically if they were charged.
 - **The payment result is read from the signed fields only.** A browser return or a
   webhook now names its invoice with `invoice_id` and its status with
   `invoice_status`, the fields the signature covers, and nothing is read from them

@@ -179,10 +179,13 @@ differ, which usually means a redirect.
 
 When the bank's answer to a payment is lost, GetPayIn holds the payment while it
 checks, and may later report it paid. The shopper comes back with an unpaid result,
-the same as a decline. The plugin asks GetPayIn for the invoice status; if it is
-held or cannot be had, the order stays **Pending**, the shopper is told to wait and
-not pay again, and the webhook completes the order. A real decline still invites
-another try.
+the same as a decline, and the wording differs by language, so the plugin never reads
+it. It asks GetPayIn for the invoice status instead. If the invoice is paid, the order
+completes. Otherwise the order stays as it is and the shopper goes to the order's pay
+page with a neutral message ("We could not confirm this payment yet. If you were
+charged, your order updates automatically."). The pay page reuses the same GetPayIn
+invoice while the order is unpaid, so GetPayIn's hold stops a second charge, and the
+webhook completes the order if the payment went through.
 
 ## Test mode
 

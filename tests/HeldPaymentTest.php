@@ -1,12 +1,9 @@
 <?php
 /**
- * An UNPAID return is a decline or a payment GetPayIn is still confirming; the shopper is never
- * invited to pay again while it may yet be paid.
- *
- * GetPayIn may hold a payment it is still confirming and tell the shopper "The bank has not
- * answered yet. We are checking whether your payment went through, so please do not pay again."
- * Its return link is UNPAID with success 0, like a decline, and check-status answers with
- * `paid_status`.
+ * An UNPAID return is a decline or a payment GetPayIn is still confirming. The two look the same
+ * on the link and the wording that tells them apart is translated, so the message is never read:
+ * the invoice is asked, PAID completes the order, anything else sends the shopper to the order's
+ * pay page, which reuses the same invoice so the server's hold stops a second charge.
  *
  * @package GetPayIn_WooCommerce
  */
@@ -54,32 +51,43 @@ class HeldPaymentTest extends GatewayTestCase {
     }
 
     /**
-     * A held payment keeps the order pending and tells the shopper not to pay again.
+     * Whatever the language of the message, an unconfirmed return keeps the order as it is and
+     * goes to the pay page with the neutral message.
      */
-    public function test_a_held_payment_keeps_the_order_pending_and_says_do_not_pay_again() {
-        $order = $this->order_with_invoice(10, '501');
-        $this->status_answers('UNPAID');
+    public function test_an_unconfirmed_return_goes_to_the_pay_page_whatever_the_message() {
+        foreach (array(
+            self::HELD,
+            'Payment failed',
+            'لم يرد البنك بعد. نتحقق مما إذا كانت عملية الدفع قد تمت، لذا يرجى عدم الدفع مرة أخرى.',
+            "La banque n'a pas encore répondu. Nous vérifions si votre paiement a abouti, merci de ne pas payer à nouveau.",
+        ) as $message) {
+            paylink_test_reset();
+            $order = $this->order_with_invoice(10, '501');
+            $this->status_answers('UNPAID');
 
-        $redirect = $this->run_return($this->gateway(), $this->return_params('UNPAID', self::HELD));
+            $redirect = $this->run_return($this->gateway(), $this->return_params('UNPAID', $message));
 
-        $this->assertSame('pending', $order->get_status());
-        $this->assertStringContainsString('do not pay again', $this->notices());
-        $this->assertStringNotContainsString('try again', $this->notices());
-        $this->assertSame($order->get_checkout_order_received_url(), $redirect);
+            $this->assertSame($order->get_checkout_payment_url(true), $redirect);
+            $this->assertSame('pending', $order->get_status());
+            $this->assertSame('We could not confirm this payment yet. If you were charged, your order updates automatically.', $this->notices());
+        }
     }
 
     /**
-     * A real decline still sends the shopper back to try again.
+     * The pay page reuses the invoice of the unpaid order, so no second invoice is created.
      */
-    public function test_a_decline_still_invites_another_try() {
+    public function test_the_pay_page_reuses_the_same_invoice() {
         $order = $this->order_with_invoice(10, '501');
+        $order->update_meta_data(WC_Gateway_Paylink::META_CHECKOUT_URL, 'https://pay.example.test/c/501');
         $this->status_answers('UNPAID');
+        $this->run_return($this->gateway(), $this->return_params('UNPAID', self::HELD));
+        $sent = count($GLOBALS['paylink_test']['http']);
 
-        $redirect = $this->run_return($this->gateway(), $this->return_params('UNPAID', 'Payment failed'));
+        $result = $this->gateway()->process_payment(10);
 
-        $this->assertStringContainsString('try again', $this->notices());
-        $this->assertSame('https://shop.test/checkout/', $redirect);
-        $this->assertSame('pending', $order->get_status());
+        $this->assertSame('https://pay.example.test/c/501', $result['redirect']);
+        $this->assertCount($sent, $GLOBALS['paylink_test']['http']);
+        $this->assertSame('501', $order->get_meta(WC_Gateway_Paylink::META_INVOICE_ID));
     }
 
     /**
@@ -95,29 +103,30 @@ class HeldPaymentTest extends GatewayTestCase {
     }
 
     /**
-     * Without an answer from the status check the payment is treated as held, not as a decline.
+     * Without an answer from the status check the payment is not confirmed and not a decline.
      */
-    public function test_an_unreachable_status_check_is_treated_as_held() {
+    public function test_an_unreachable_status_check_is_not_confirmed() {
         $order = $this->order_with_invoice(10, '501');
         $GLOBALS['paylink_test']['http_next'][] = array('code' => 503, 'body' => '');
 
         $redirect = $this->run_return($this->gateway(), $this->return_params('UNPAID', 'Payment failed'));
 
-        $this->assertStringContainsString('do not pay again', $this->notices());
-        $this->assertSame($order->get_checkout_order_received_url(), $redirect);
+        $this->assertStringContainsString('could not confirm', $this->notices());
+        $this->assertSame($order->get_checkout_payment_url(true), $redirect);
         $this->assertFalse($order->is_paid());
     }
 
     /**
-     * A status other than UNPAID or PAID is not read as a decline either.
+     * A status other than PAID is not confirmation.
      */
-    public function test_an_unexpected_status_is_treated_as_held() {
-        $this->order_with_invoice(10, '501');
+    public function test_an_unexpected_status_is_not_confirmed() {
+        $order = $this->order_with_invoice(10, '501');
         $this->status_answers('VOIDED');
 
         $this->run_return($this->gateway(), $this->return_params('UNPAID', 'Payment failed'));
 
-        $this->assertStringContainsString('do not pay again', $this->notices());
+        $this->assertStringContainsString('could not confirm', $this->notices());
+        $this->assertFalse($order->is_paid());
     }
 
     /**
