@@ -67,7 +67,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   card can be tried again; while an attempt has no answer the order takes no new
   saved-card charge), sends the shopper to the bank's confirmation page
   when it is asked for, and finishes the charge on return. Deleting a saved card in My
-  account revokes it at GetPayIn. Needs the Capture payment action.
+  account revokes it at GetPayIn. Needs the Capture payment action, and the webhook URL
+  registered in the GetPayIn dashboard: the result of a saved-card charge is sent only
+  there, even when Callback URLs is on.
 
 ### Fixed
 

@@ -256,6 +256,11 @@ GetPayIn's answer or a verified webhook. A charge GetPayIn does not answer is no
 treated as a decline: the order stays as it is and the shopper is asked not to pay
 again. Deleting a saved card in **My account** revokes it at GetPayIn.
 
+The result of a saved-card charge is sent only to the webhook URL registered in the
+GetPayIn dashboard, never to the per-request webhook URL. Register
+`https://yourdomain.com/?wc-api=paylink_webhook` there even when **Callback URLs** is on,
+or a charge whose answer is lost is never confirmed on the order.
+
 Saved cards need card saving to be enabled on your GetPayIn account. Without it GetPayIn
 refuses the request and the plugin sends the checkout again without saving the card.
 
