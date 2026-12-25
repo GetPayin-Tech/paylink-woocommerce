@@ -3719,7 +3719,9 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * JSON-encode a payload for log output, redacting sensitive keys.
+     * JSON-encode a payload for log output, redacting sensitive keys: the signatures and tokens,
+     * and the values a return link or webhook carries outside its signature (`card_token`,
+     * `auth_code`, `state`), which the log must not hold in the clear.
      *
      * @param array $payload Payload data.
      * @return string
@@ -3729,7 +3731,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             return '';
         }
 
-        $sensitive = array('signature', 'signature_v2', 'signatureValue', 'sign', 'token', 'hash_token', 'public_token', 'authorization');
+        $sensitive = array('signature', 'signature_v2', 'signatureValue', 'sign', 'token', 'hash_token', 'public_token', 'authorization', 'card_token', 'auth_code', 'state', 'return_state');
         $copy      = array();
 
         foreach ($payload as $key => $value) {

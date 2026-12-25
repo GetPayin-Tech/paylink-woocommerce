@@ -114,6 +114,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **An order paid twice gets a note.** When a second GetPayIn invoice of an
   already paid order reports a payment or a hold, the order note names both
   invoices so one can be refunded or released.
+- **The debug log hides more.** A card token, an auth code and the return state are masked
+  in the logged return and webhook payloads, as signatures are.
 - **Signed values are trimmed the way GetPayIn trims them.** Besides spaces, invisible
   characters such as a no-break space, a zero-width space, a byte order mark, the
   left-to-right and right-to-left marks and an ideographic space are removed from both ends
