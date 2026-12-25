@@ -20,6 +20,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   keeps the earlier invoice ids too, so a shopper who pays in a checkout page that
   was still open marks the order paid. An order note says which invoice replaced
   which.
+- **Payment notifications are matched to their order reliably on stores that use
+  the legacy (post-based) order storage**, for one-off orders and subscriptions.
+- **A paid order stays paid** when a notification for an unpaid or pending
+  invoice of the same order arrives later, and the order's GetPayIn details name
+  the invoice that paid it.
+- **An order paid twice gets a note.** When a second GetPayIn invoice of an
+  already paid order reports a payment or a hold, the order note names both
+  invoices so one can be refunded or released.
 
 ## [1.2.0]
 

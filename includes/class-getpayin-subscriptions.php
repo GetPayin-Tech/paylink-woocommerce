@@ -555,7 +555,8 @@ class Paylink_Subscriptions {
     }
 
     /**
-     * Find the subscription carrying a given GetPayIn mandate id (HPOS-friendly).
+     * Find the subscription carrying a given GetPayIn mandate id, with `meta_key` and `meta_value`,
+     * which both order storages honor (the legacy post storage ignores a `meta_query`).
      *
      * @param string $mandate_id Mandate id.
      * @return WC_Subscription|null
@@ -564,13 +565,8 @@ class Paylink_Subscriptions {
         $subscriptions = wc_get_orders(array(
             'type'       => 'shop_subscription',
             'limit'      => 1,
-            'meta_query' => array(
-                array(
-                    'key'     => WC_Gateway_Paylink::META_MANDATE_ID,
-                    'value'   => $mandate_id,
-                    'compare' => '=',
-                ),
-            ),
+            'meta_key'   => WC_Gateway_Paylink::META_MANDATE_ID,
+            'meta_value' => (string) $mandate_id,
         ));
 
         $subscription = !empty($subscriptions) ? reset($subscriptions) : null;

@@ -1708,6 +1708,31 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
+     * Leave an order note when a GetPayIn invoice other than the one that paid the order reports
+     * a payment or a hold: the shopper paid twice (each invoice in its own checkout page), and
+     * the merchant has to refund or release one of them. The same invoice reporting again adds
+     * nothing.
+     *
+     * @param WC_Order $order      Order instance, already paid.
+     * @param string   $invoice_id The invoice that reported the payment or hold.
+     * @return void
+     */
+    private function note_second_payment($order, $invoice_id) {
+        $paid_with = (string) $order->get_transaction_id();
+
+        if ($invoice_id === '' || $paid_with === '' || $paid_with === $invoice_id) {
+            return;
+        }
+
+        $order->add_order_note(sprintf(
+            /* translators: 1: GetPayIn invoice ID that reported a payment, 2: GetPayIn invoice ID that paid the order */
+            __('GetPayIn invoice %1$s reports a payment, but this order was already paid with invoice %2$s. The shopper may have paid twice: refund or release one of them in GetPayIn.', 'paylink-woocommerce'),
+            $invoice_id,
+            $paid_with
+        ));
+    }
+
+    /**
      * Handle webhook from GetPayIn.
      */
     public function handle_webhook() {
@@ -2093,6 +2118,9 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * Locate an order using a GetPayIn invoice ID issued for it: the current one, or an earlier
      * one the order kept when its details changed.
      *
+     * Looked up with `meta_key` and `meta_value`, one key at a time, which both order storages
+     * honor.
+     *
      * @param string $invoice_id GetPayIn invoice identifier.
      * @return WC_Order|false
      */
@@ -2101,24 +2129,19 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             return false;
         }
 
-        $orders = wc_get_orders(array(
-            'limit'      => 1,
-            'meta_query' => array(
-                'relation' => 'OR',
-                array(
-                    'key'     => self::META_INVOICE_ID,
-                    'value'   => $invoice_id,
-                    'compare' => '=',
-                ),
-                array(
-                    'key'     => self::META_INVOICE_IDS,
-                    'value'   => $invoice_id,
-                    'compare' => '=',
-                ),
-            ),
-        ));
+        foreach (array(self::META_INVOICE_ID, self::META_INVOICE_IDS) as $meta_key) {
+            $orders = wc_get_orders(array(
+                'limit'      => 1,
+                'meta_key'   => $meta_key,
+                'meta_value' => (string) $invoice_id,
+            ));
 
-        return !empty($orders) ? $orders[0] : false;
+            if (!empty($orders)) {
+                return $orders[0];
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -2145,6 +2168,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             case 'paid':
             case 'processing':
                 if (!$order->is_paid()) {
+                    $order->update_meta_data(self::META_INVOICE_ID, (string) $invoice_id);
                     $order->payment_complete($invoice_id);
                     $order->add_order_note(sprintf(
                         /* translators: %s: notification context */
@@ -2163,6 +2187,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                     do_action('paylink_payment_completed', $order, $invoice_id, $source);
                 } else {
                     $this->log(sprintf('Order #%d already marked paid (source: %s, status: %s)', $order->get_id(), $source, $normalized_status));
+                    $this->note_second_payment($order, (string) $invoice_id);
                 }
                 return 'success';
 
@@ -2196,6 +2221,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 return 'failed';
 
             case 'unpaid':
+                if ($order->is_paid()) {
+                    $this->log(sprintf('Ignored unpaid status for already paid order #%d (source: %s)', $order->get_id(), $source));
+
+                    return 'success';
+                }
+
                 $order->update_status('pending', sprintf(
                     /* translators: %s: notification context */
                     __('Payment marked unpaid via GetPayIn (%s).', 'paylink-woocommerce'),
@@ -2207,6 +2238,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             case 'pending':
             case 'initiated':
             case 'in_progress':
+                if ($order->is_paid()) {
+                    $this->log(sprintf('Ignored pending status for already paid order #%d (source: %s)', $order->get_id(), $source));
+
+                    return 'success';
+                }
+
                 $order->update_status('pending', sprintf(
                     /* translators: %s: notification context */
                     __('Payment pending via GetPayIn (%s).', 'paylink-woocommerce'),
@@ -2234,6 +2271,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                     do_action('paylink_payment_authorized', $order, $invoice_id, $source);
                 } else {
                     $this->log(sprintf('Ignored authorized status for already paid order #%d (source: %s)', $order->get_id(), $source));
+                    $this->note_second_payment($order, (string) $invoice_id);
                 }
                 return 'authorized';
 
