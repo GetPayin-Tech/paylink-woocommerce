@@ -5,6 +5,7 @@
 ```bash
 composer install
 composer run lint      # phpcs against phpcs.xml (WordPress + PHP 7.2 compatibility)
+composer run test      # PHPUnit; no WordPress install needed
 ```
 
 Before opening a PR, run the linter and a syntax check across the PHP sources:
@@ -13,6 +14,7 @@ Before opening a PR, run the linter and a syntax check across the PHP sources:
 | --- | --- |
 | `composer run lint` | `phpcs --standard=phpcs.xml .` |
 | `composer run lint:fix` | `phpcbf` — auto-fix what it can |
+| `composer run test` | `vendor/bin/phpunit`: the tests stub the few WordPress and WooCommerce functions they need (`tests/Support`) |
 | `php -l <file>` | Syntax-check a changed file |
 
 The plugin targets **PHP 7.2**. Do not use syntax or functions newer than that
@@ -27,19 +29,23 @@ Laravel's `validated()` returns fields in **`rules()` order**, skipping absent
 ones.
 
 That means **the order of keys in `build_checkout_fields()` (and
-`build_recurring_fields()` in the subscriptions bridge) must match the order of
-keys in the endpoint's FormRequest `rules()`**, minus the excluded fields
-(`token`, `signature`, and the unsigned passthroughs — `payment_mode`,
-`installments_enabled`, `installments`).
+`build_recurring_fields()` in the subscriptions bridge) must match the field order
+in the API reference for that endpoint**, minus the fields that are not signed
+(`token`, `signature`, `signature_v2`, and the unsigned passthroughs:
+`payment_mode`, `installments_enabled`, `installments`, `external_reference` and
+`return_state` on a one-off checkout).
 
 When you touch a request:
 
-1. Open the matching FormRequest under
-   `app/Http/Requests/Application/ExternalPaymentIntegration/` in the PayLink repo
-   and read `rules()` top to bottom.
-2. Mirror that order in the `$signed` array. `Paylink_Api::sign()` hashes
-   `array_values($signed)`, so the array's key order **is** the signature — the
-   linter cannot catch a reordering.
+1. Open the endpoint in the GetPayIn API reference and read its fields top to
+   bottom.
+2. Mirror that order in the `$signed` array. Version 1 (`signature`) hashes
+   `array_values($signed)`, so the array's key order **is** that signature, and the
+   linter cannot catch a reordering. Version 2 (`signature_v2`) sorts the fields by
+   name, so its order does not matter, but its field **set** must be the same
+   as version 1's: every signed field except `token`, the signatures and the
+   unsigned passthroughs. `Paylink_Signature::sign_request()` builds both, trims
+   the values the way GetPayIn does, and names the endpoint by its operation name.
 3. Send unsigned passthroughs in the `$unsigned` array; they travel in the body
    but must stay out of the signature.
 
@@ -62,15 +68,21 @@ added** — before the `unset()` it is signed; after `buildSignatureString()` it
 not. `auth_code` is the existing example of the second case: sent in the payload,
 deliberately unsigned.
 
-`verify_signed_payload()` in `class-getpayin-gateway.php` rebuilds the signature
-from an explicit ordered list rather than iterating the payload, precisely so a
-stray field can't shift a position. When the server adds a signed webhook field,
-add it to that list in the correct position — and only if the server signs it.
+`Paylink_Signature::callback_fields()` rebuilds what a callback signs from an explicit
+list of names rather than iterating the whole payload, precisely so a stray or
+unsigned field can't shift a position or be believed. When the server adds a signed
+webhook field, add it to that list (in the position the server puts it for
+version 1) — and only if the server signs it.
 
-| Server behaviour | `verify_signed_payload()` |
+| Server behaviour | `Paylink_Signature::callback_fields()` |
 | --- | --- |
-| Signs the field (added before `unset`) | **must** append it in order |
-| Sends it unsigned (added after) | **must not** include it |
+| Signed | **must** list it |
+| Sent unsigned | **must not** list it |
+
+Anything the plugin acts on must come from a signed field, after the signature
+verifies. Never read an alias of `invoice_id` or `invoice_status`, and read a
+webhook's `event` only when `signature_v2` verified it, since version 1 does not
+sign it.
 
 ## Renewals are webhook-driven
 
@@ -87,7 +99,8 @@ is not echoed straight back to the mandate API.
 
 - Explicit types where the codebase already uses them; match sibling files.
 - Prefer a doc comment explaining _why_ over an inline comment restating _what_.
-- Keep monetary values at full precision; never round.
+- Send amounts to GetPayIn as decimal strings in major units (`"10.50"`), never as
+  minor units or JSON numbers, and sign the string as sent.
 
 ## Releasing
 

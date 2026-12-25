@@ -14,7 +14,7 @@ the server.
 
 - Hosted checkout redirect (`process_payment` → GetPayIn) with idempotent invoice creation
 - **Embedded checkout (iframe)** — optionally keep shoppers on your store, with the hosted checkout embedded on the order-pay page (one-off payments only)
-- Capture now, or **authorize** and capture later from the dashboard
+- Capture now, or **authorize** and capture later from the order
 - Fixed **installments** (2–24) on the hosted checkout
 - **Subscriptions** via WooCommerce Subscriptions — GetPayIn owns the schedule and dunning; renewals are recorded from webhooks
 - Per-request **return & webhook URLs** — no dashboard round-trip
@@ -61,7 +61,7 @@ All options live on the gateway settings screen.
 
 | Option | What it does |
 | --- | --- |
-| **Payment action** | `Capture` charges immediately; `Authorize` places a hold and marks the order **On hold** — capture later from the GetPayIn dashboard. Authorize requires authorize mode enabled on your account. |
+| **Payment action** | `Capture` charges immediately; `Authorize` places a hold and marks the order **On hold**; moving the order to Processing or Completed captures the payment, and Cancelled releases the hold. Authorize requires authorize mode enabled on your account. |
 | **Installments** | Offer a fixed number of installments (2–24) on the hosted checkout. Requires installments enabled on your account. |
 | **Embedded checkout** | Off by default. When on, the hosted checkout is embedded in an iframe on the order-pay page instead of redirecting, so shoppers stay on your store. One-off payments only — subscriptions always redirect. Requires the integration **Origin** to exactly match your store URL. |
 | **Callback URLs** | On by default. Over HTTPS, the plugin sends its own return and webhook URLs with every request, so you don't register them in the dashboard. They must resolve to your integration's registered domain. Turn off to use dashboard-configured URLs instead. |
@@ -95,8 +95,9 @@ order-pay page, which loads the hosted GetPayIn checkout inside an iframe.
    iframe mode into the (signed) checkout URL. The flag is never appended to the
    returned URL — that would break the signature.
 2. The customer is redirected to the order-pay page, which embeds the checkout.
-3. On completion the hosted checkout posts a signed `paylink_payment` message; a
-   small listener moves the top window to the order-received (success) or pay
+3. On completion the hosted checkout posts a `paylink_payment` message. It is not
+   signed and is not proof of payment: it only moves the shopper to the right page,
+   and the order is updated by the signed return and webhook. A small listener moves the top window to the order-received (success) or pay
    (retry) page. The message is accepted only from the GetPayIn checkout origin.
 
 Because the checkout posts its completion message only to a parent on the
@@ -125,31 +126,60 @@ GetPayIn's mandate.
 
 ## Webhooks and return verification
 
-Every webhook and customer-return is verified against your **Hash Token** with
-HMAC-SHA256. The signature travels **in the payload body** (there is no signature
-header). The plugin recomputes it over the concatenated field values, in order,
-with no separator:
+Every webhook and customer return is verified against your **Hash Token** with
+HMAC-SHA256. The signatures travel **in the payload body** (there is no signature
+header). There are two versions:
+
+- **`signature_v2`** signs the text `<context>`, then one `field=value` line per
+  signed field in ascending field order (context `webhook` or `redirect`). Values
+  are escaped so none can add a field, and a webhook's `event` is signed too. When
+  `signature_v2` is present it **must** verify; a bad one is refused even if
+  `signature` would match.
+- **`signature`** (version 1) is the concatenated field values with no separator, in
+  the order they appear:
 
 ```
 success, invoice_id, invoice_status, message
 ```
 
-plus, for `subscription.*` events only:
+followed by whichever of these the message carries, in body order:
+`external_reference` (whenever the payment has one), and for installment
+checkouts `mandate_id`, `external_reference`, `subscription_status`. Version 1 is
+checked only when `signature_v2` is absent.
 
-```
-mandate_id, external_reference, subscription_status
-```
-
-`event`, `event_triggered_at`, `timezone`, `auth_code`, and `refund_*` are
-excluded from the signature. A webhook without a valid signature is rejected
-(HTTP 401); with no Hash Token configured, the webhook handler returns 503.
+`event`, `event_triggered_at`, `timezone`, `auth_code`, `card_token` on a return
+link, `state`, and `refund_*` are not signed. The order and its status are read
+from the signed fields only (`invoice_id`, `invoice_status`), and only after the
+signature verifies. A webhook without a valid signature is rejected (HTTP 401);
+with no Hash Token configured, the webhook handler returns 503.
 
 The customer-return handler is **fail-closed**: if the signature does not verify,
-the order is not updated by the redirect and the webhook remains authoritative.
+or the return names another order, or its `state` is not the one issued for the
+payment, the order is not updated by the redirect and the webhook remains
+authoritative.
+
+Requests the plugin sends carry both `signature` and `signature_v2`, signed over
+trimmed values. Version 2 of a request names the endpoint (its operation name, for
+example `integration.v2.init`) so a signature made for one endpoint is not valid
+for another.
 
 > Signatures carry no timestamp, so verification proves authenticity, not
 > freshness. The plugin de-duplicates on the GetPayIn invoice id; renewal cycles
 > each bill a new invoice id and are correlated by `mandate_id`.
+
+GetPayIn delivers webhooks only to a public **https** address, does not follow
+redirects, and counts only a 2xx answer as delivered. The settings screen warns
+when your webhook URL is not https or when your Site Address and WordPress Address
+differ, which usually means a redirect.
+
+## Payments GetPayIn is still confirming
+
+When the bank's answer to a payment is lost, GetPayIn holds the payment while it
+checks, and may later report it paid. The shopper comes back with an unpaid result,
+the same as a decline. The plugin asks GetPayIn for the invoice status; if it is
+held or cannot be had, the order stays **Pending**, the shopper is told to wait and
+not pay again, and the webhook completes the order. A real decline still invites
+another try.
 
 ## Test mode
 
@@ -176,9 +206,11 @@ URLs** and register the URLs in the dashboard.
 
 ## Refunds
 
-Automatic refunds are not processed inside WooCommerce. Issue refunds from the
-GetPayIn dashboard; the order screen shows the invoice id and a pre-filled refund
-email.
+Use the **Refund** button on the order, in full or for part of the amount. The
+plugin asks GetPayIn to return the money to the shopper's card (the amount is in the
+order currency, in major units) and records the refund on the order. A refund made
+in the GetPayIn dashboard is recorded on the order as well. Refunds need a payment
+method that supports them on your GetPayIn account.
 
 ## API reference
 

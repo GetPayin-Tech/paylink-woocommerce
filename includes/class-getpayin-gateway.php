@@ -1472,8 +1472,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      *
      * Hooked on `woocommerce_receipt_{$id}`. Reached only when Embedded checkout is
      * enabled and `process_payment()` redirected the customer here instead of to the
-     * hosted checkout. The hosted checkout, loaded in iframe mode, posts a signed
-     * `paylink_payment` message on completion; a small static listener
+     * hosted checkout. The hosted checkout, loaded in iframe mode, posts an unsigned
+     * `paylink_payment` message on completion (not proof of payment); a small static listener
      * (assets/js/iframe-checkout.js) moves the top window to the order-received or
      * pay page accordingly. No inline JS is emitted, so the output is CSP-safe.
      *
