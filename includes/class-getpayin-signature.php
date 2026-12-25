@@ -174,6 +174,98 @@ class Paylink_Signature {
     }
 
     /**
+     * Turn the list fields of a request into the flat lines GetPayIn signs.
+     *
+     * `items` (a list of `product_id` and `quantity` pairs) becomes `items.N.product_id` then
+     * `items.N.quantity` for each entry in list order, and is appended after every other field,
+     * which is where version 1 takes it. Any other list, such as `images`, becomes one
+     * `name.N` line per entry in place, or a single `name` line with an empty value when the
+     * list is empty. A field that is not a list is left as it is.
+     *
+     * @param array $signed Signed fields; a value may be a list.
+     * @return array
+     */
+    public static function expand_lists(array $signed) {
+        $flat  = array();
+        $items = array();
+
+        foreach ($signed as $name => $value) {
+            if (!is_array($value)) {
+                $flat[$name] = $value;
+                continue;
+            }
+
+            $list = array_values($value);
+
+            if ($name === 'items') {
+                foreach ($list as $position => $item) {
+                    $items['items.' . $position . '.product_id'] = isset($item['product_id']) ? $item['product_id'] : '';
+                    $items['items.' . $position . '.quantity']   = isset($item['quantity']) ? $item['quantity'] : '';
+                }
+                continue;
+            }
+
+            if (empty($list)) {
+                $flat[$name] = '';
+                continue;
+            }
+
+            foreach ($list as $position => $entry) {
+                $flat[$name . '.' . $position] = $entry;
+            }
+        }
+
+        return array_merge($flat, $items);
+    }
+
+    /**
+     * Put the flat signed lines back into the shape of a JSON body: `images.N` into the list
+     * `images` (a lone empty `images` line is the empty list) and `items.N.field` into the list
+     * `items` of objects, with the quantity as an integer.
+     *
+     * @param array $fields         Flat fields as signed.
+     * @param array $integer_fields Names whose value is sent as an integer.
+     * @return array
+     */
+    public static function nest_fields(array $fields, array $integer_fields = array()) {
+        $nested = array();
+
+        foreach ($fields as $name => $value) {
+            $name = (string) $name;
+
+            if (preg_match('/^items\.(\d+)\.(product_id|quantity)$/', $name, $match)) {
+                $nested['items'][(int) $match[1]][$match[2]] = $match[2] === 'quantity' ? (int) $value : $value;
+                continue;
+            }
+
+            if (preg_match('/^images\.(\d+)$/', $name, $match)) {
+                $nested['images'][(int) $match[1]] = $value;
+                continue;
+            }
+
+            if ($name === 'images' && $value === '') {
+                $nested['images'] = array();
+                continue;
+            }
+
+            $nested[$name] = in_array($name, $integer_fields, true) && preg_match('/^-?\d+$/', (string) $value) ? (int) $value : $value;
+        }
+
+        return $nested;
+    }
+
+    /**
+     * The name a flat signed line has in a multipart body: `items.N.field` is sent as
+     * `items[N][field]`, every other name as it is.
+     *
+     * @param string $name Flat field name.
+     * @return string
+     */
+    public static function multipart_name($name) {
+        return preg_replace('/^items\.(\d+)\.(product_id|quantity)$/', 'items[$1][$2]', (string) $name);
+    }
+
+    /**
      * The signed fields of a received callback, in the order they appear in it.
      *
      * The core four are always signed, so they count as empty when missing. The extras count

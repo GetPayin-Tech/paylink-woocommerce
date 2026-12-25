@@ -140,6 +140,16 @@ class WC_Order {
         'country'    => 'EG',
     );
 
+    public $customer_id = 0;
+
+    public function get_customer_id() {
+        return $this->customer_id;
+    }
+
+    public function get_billing_phone() {
+        return isset($this->billing['phone']) ? $this->billing['phone'] : '';
+    }
+
     public function get_billing_first_name() {
         return $this->billing['first_name'];
     }

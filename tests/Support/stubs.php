@@ -31,6 +31,7 @@ function paylink_test_reset() {
         'http_next' => array(),
         'filters'   => array(),
         'refunds'   => array(),
+        'user_meta' => array(),
     );
 }
 
@@ -220,6 +221,10 @@ function paylink_test_http($method, $url, $args) {
     return $next !== null ? $next : array('code' => 200, 'body' => '{}');
 }
 
+function wp_remote_request($url, $args = array()) {
+    return paylink_test_http(isset($args['method']) ? $args['method'] : 'GET', $url, $args);
+}
+
 function wp_remote_post($url, $args = array()) {
     return paylink_test_http('POST', $url, $args);
 }
@@ -278,4 +283,24 @@ function wc_create_order_refund($args) {
     $GLOBALS['paylink_test']['refunds'][] = $args;
 
     return (object) $args;
+}
+
+function is_email($email) {
+    return (bool) filter_var($email, FILTER_VALIDATE_EMAIL);
+}
+
+function get_user_meta($user_id, $key, $single = false) {
+    return isset($GLOBALS['paylink_test']['user_meta'][$user_id][$key]) ? $GLOBALS['paylink_test']['user_meta'][$user_id][$key] : '';
+}
+
+function update_user_meta($user_id, $key, $value) {
+    $GLOBALS['paylink_test']['user_meta'][$user_id][$key] = $value;
+
+    return true;
+}
+
+function delete_user_meta($user_id, $key) {
+    unset($GLOBALS['paylink_test']['user_meta'][$user_id][$key]);
+
+    return true;
 }

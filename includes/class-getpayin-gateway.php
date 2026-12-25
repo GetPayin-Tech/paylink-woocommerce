@@ -116,11 +116,25 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     public $send_own_urls;
 
     /**
+     * Whether orders of logged-in shoppers are linked to GetPayIn customers.
+     *
+     * @var bool
+     */
+    public $link_customers;
+
+    /**
      * Lazily-built API client.
      *
      * @var Paylink_Api|null
      */
     private $api = null;
+
+    /**
+     * Lazily-built customer sync.
+     *
+     * @var Paylink_Customers|null
+     */
+    private $customers = null;
 
     /**
      * Constructor.
@@ -165,6 +179,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         $this->installments         = max(2, min(24, (int) $this->get_option('installments', 3)));
         $this->iframe_enabled       = $this->get_option('iframe_enabled') === 'yes';
         $this->send_own_urls        = $this->get_option('send_own_urls', 'yes') === 'yes';
+        $this->link_customers       = $this->get_option('link_customers') === 'yes';
 
         add_action('woocommerce_update_options_payment_gateways_' . $this->id, array($this, 'process_admin_options'));
         add_action('woocommerce_api_paylink_webhook', array($this, 'handle_webhook'));
@@ -189,6 +204,19 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         }
 
         return $this->api;
+    }
+
+    /**
+     * Lazily build the customer sync bound to the active environment.
+     *
+     * @return Paylink_Customers
+     */
+    private function customers() {
+        if ($this->customers === null) {
+            $this->customers = new Paylink_Customers($this->api(), substr(hash('sha256', (string) $this->public_token), 0, 10), array($this, 'log'));
+        }
+
+        return $this->customers;
     }
 
     /**
@@ -295,6 +323,14 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 'label'       => __('Send this store’s return & webhook URLs automatically', 'paylink-woocommerce'),
                 'default'     => 'yes',
                 'description' => __('When enabled (and the store uses HTTPS), the plugin sends its own return and webhook URLs with every request, so you don’t have to register them in the GetPayIn dashboard. They must resolve to your integration’s registered domain. Disable to use the URLs configured in your dashboard instead.', 'paylink-woocommerce'),
+            ),
+            'link_customers' => array(
+                'title'       => __('Customers', 'paylink-woocommerce'),
+                'type'        => 'checkbox',
+                'label'       => __('Link orders to GetPayIn customers', 'paylink-woocommerce'),
+                'default'     => 'no',
+                'description' => __('For a logged-in customer, the plugin finds or creates the matching customer in GetPayIn and sends its id with the order, so their payments are kept together. Guests, and names GetPayIn does not accept (letters and spaces only), are sent as before.', 'paylink-woocommerce'),
+                'desc_tip'    => true,
             ),
             'hosted_features_note' => array(
                 'title'       => __('More options on the hosted checkout', 'paylink-woocommerce'),
@@ -1366,15 +1402,14 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
              */
             $fields = apply_filters('paylink_checkout_fields', $fields, $order, $this);
 
-            $result = $this->api()->create_checkout(
-                isset($fields['signed']) && is_array($fields['signed']) ? $fields['signed'] : array(),
-                isset($fields['unsigned']) && is_array($fields['unsigned']) ? $fields['unsigned'] : array(),
-                $this->build_idempotency_key(
-                    $order,
-                    isset($fields['signed']) && is_array($fields['signed']) ? $fields['signed'] : array(),
-                    isset($fields['unsigned']) && is_array($fields['unsigned']) ? $fields['unsigned'] : array()
-                )
-            );
+            $result = $this->send_checkout($order, $fields);
+
+            if (empty($result['ok']) && $this->refused_linked_records($result, $fields)) {
+                $this->log(sprintf('GetPayIn refused the linked records of order #%d; retrying with the billing details.', $order->get_id()), 'warning');
+                $this->customers()->forget((int) $order->get_customer_id());
+                $fields = apply_filters('paylink_checkout_fields', $this->build_checkout_fields($order, true), $order, $this);
+                $result = $this->send_checkout($order, $fields);
+            }
 
             if (empty($result['ok'])) {
                 throw new Exception(isset($result['error']) ? $result['error'] : __('Unknown error from GetPayIn.', 'paylink-woocommerce'));
@@ -1418,6 +1453,45 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         } finally {
             delete_transient($lock_key);
         }
+    }
+
+    /**
+     * Send the checkout fields to GetPayIn with the order's Idempotency-Key.
+     *
+     * @param WC_Order $order  Order instance.
+     * @param array    $fields Signed and unsigned field maps.
+     * @return array Result of Paylink_Api::create_checkout().
+     */
+    private function send_checkout($order, array $fields) {
+        $signed   = isset($fields['signed']) && is_array($fields['signed']) ? $fields['signed'] : array();
+        $unsigned = isset($fields['unsigned']) && is_array($fields['unsigned']) ? $fields['unsigned'] : array();
+
+        return $this->api()->create_checkout($signed, $unsigned, $this->build_idempotency_key($order, $signed, $unsigned));
+    }
+
+    /**
+     * Whether GetPayIn refused a checkout because of a record the plugin linked to it: the
+     * `customer_id` (a customer deleted in GetPayIn since it was cached) or the `items`. The
+     * checkout is then sent once more without them.
+     *
+     * @param array $result Failed result of Paylink_Api::create_checkout().
+     * @param array $fields Fields that were sent.
+     * @return bool
+     */
+    private function refused_linked_records($result, array $fields) {
+        $signed = isset($fields['signed']) && is_array($fields['signed']) ? $fields['signed'] : array();
+
+        if (!isset($signed['customer_id']) && !isset($signed['items'])) {
+            return false;
+        }
+
+        foreach (array_keys(isset($result['errors']) && is_array($result['errors']) ? $result['errors'] : array()) as $field) {
+            if ($field === 'customer_id' || $field === 'items' || strpos((string) $field, 'items.') === 0) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -1552,10 +1626,15 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * (external_reference, return_state, payment_mode, installments) travel in the body
      * but are excluded from both signatures.
      *
+     * With Link orders to GetPayIn customers on, a logged-in shopper's order sends `customer_id`
+     * (after `webhook_url`, where GetPayIn signs it) in place of first_name, last_name and
+     * email. `$plain` builds the request without it, for the retry after GetPayIn refused it.
+     *
      * @param WC_Order $order Order instance.
+     * @param bool     $plain Whether to leave out what links the order to GetPayIn records.
      * @return array{signed: array<string,string>, unsigned: array<string,string>}
      */
-    private function build_checkout_fields($order) {
+    private function build_checkout_fields($order, $plain = false) {
         $address_line_1 = $this->normalize_field($order->get_billing_address_1());
         $address_line_2 = $this->normalize_field($order->get_billing_address_2());
 
@@ -1579,6 +1658,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         if ($own_urls !== null) {
             $signed['redirection_url'] = $own_urls['redirection_url'];
             $signed['webhook_url']     = $own_urls['webhook_url'];
+        }
+
+        $customer_id = $this->link_customers && !$plain ? $this->customers()->customer_id_for_order($order) : '';
+        if ($customer_id !== '') {
+            unset($signed['first_name'], $signed['last_name'], $signed['email']);
+            $signed['customer_id'] = $customer_id;
         }
 
         $unsigned = array(

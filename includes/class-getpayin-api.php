@@ -48,6 +48,14 @@ class Paylink_Api {
     const OPERATION_REFUND         = 'integration.refund';
 
     /**
+     * Customer endpoints (version 2 signature only), with the operation name each one signs.
+     */
+    const CUSTOMERS_ENDPOINT         = '/api/v2/integration/customers';
+    const OPERATION_CUSTOMERS_INDEX  = 'integration.v2.customers.index';
+    const OPERATION_CUSTOMERS_STORE  = 'integration.v2.customers.store';
+    const OPERATION_CUSTOMERS_UPDATE = 'integration.v2.customers.update';
+
+    /**
      * Resolved API base URL (no trailing slash).
      *
      * @var string
@@ -226,6 +234,98 @@ class Paylink_Api {
     }
 
     /**
+     * Look a customer up by the store's own reference (`customers.index`, exact match).
+     *
+     * @param string $external_reference The reference the customer was created with.
+     * @return array { @type bool $ok, @type array $data (list of customers), @type string $error }
+     */
+    public function find_customers($external_reference) {
+        return $this->request_v2(
+            'GET',
+            self::CUSTOMERS_ENDPOINT,
+            self::OPERATION_CUSTOMERS_INDEX,
+            array('page' => '1', 'external_reference' => (string) $external_reference)
+        );
+    }
+
+    /**
+     * Create a customer (`customers.store`). The Idempotency-Key makes a repeat of the same
+     * request return the first customer.
+     *
+     * @param array  $fields          Customer fields: first_name, last_name, email, phone, external_reference.
+     * @param string $idempotency_key Idempotency-Key header value, at most 64 characters.
+     * @return array { @type bool $ok, @type array $data (the customer), @type string $error, @type array $errors }
+     */
+    public function create_customer(array $fields, $idempotency_key) {
+        return $this->request_v2(
+            'POST',
+            self::CUSTOMERS_ENDPOINT,
+            self::OPERATION_CUSTOMERS_STORE,
+            $fields,
+            array(),
+            array('Idempotency-Key' => (string) $idempotency_key)
+        );
+    }
+
+    /**
+     * Change some fields of a customer (`customers.update`). The id of the customer is signed
+     * as `customer` and travels in the URL.
+     *
+     * @param string $customer_id GetPayIn customer id.
+     * @param array  $fields      The fields to change.
+     * @return array { @type bool $ok, @type array $data (the customer), @type string $error, @type array $errors }
+     */
+    public function update_customer($customer_id, array $fields) {
+        $customer_id = (string) $customer_id;
+
+        return $this->request_v2(
+            'PATCH',
+            self::CUSTOMERS_ENDPOINT . '/' . rawurlencode($customer_id),
+            self::OPERATION_CUSTOMERS_UPDATE,
+            array_merge($fields, array('customer' => $customer_id)),
+            array('customer')
+        );
+    }
+
+    /**
+     * Send a request to an endpoint that accepts only the version 2 signature. The fields are
+     * trimmed and signed under the operation name. GET and DELETE carry the fields, the token and
+     * the signature in the query string, POST and PATCH in a JSON body.
+     *
+     * @param string $method       GET, POST, PATCH or DELETE.
+     * @param string $path         API path, with any id already in it.
+     * @param string $operation    Operation name of the endpoint.
+     * @param array  $signed       Signed fields; a value may be a list (`images`).
+     * @param array  $path_fields  Signed fields that live in the URL and are not sent again.
+     * @param array  $headers      Extra request headers (for example Idempotency-Key).
+     * @param array  $integers     Names of fields sent as JSON integers.
+     * @return array { @type bool $ok, @type array $data, @type string $message, @type string $error, @type array $errors, @type int $status }
+     */
+    private function request_v2($method, $path, $operation, array $signed, array $path_fields = array(), array $headers = array(), array $integers = array()) {
+        $signature = Paylink_Signature::sign_request($signed, $this->hash_token, $operation);
+        $fields    = array_diff_key($signature['fields'], array_flip($path_fields));
+        $url       = $this->base_url . $path;
+        $args      = array(
+            'method'  => $method,
+            'headers' => array_merge(array('Accept' => 'application/json'), $headers),
+            'timeout' => 30,
+        );
+        $auth = array('token' => $this->public_token, 'signature_v2' => $signature['signature_v2']);
+
+        if ($method === 'GET' || $method === 'DELETE') {
+            $url = add_query_arg(array_merge($fields, $auth), $url);
+            $this->log(sprintf('%s %s query: %s', $method, $path, $this->redact_for_log($fields)));
+        } else {
+            $body                            = array_merge(Paylink_Signature::nest_fields($fields, $integers), $auth);
+            $args['headers']['Content-Type'] = 'application/json';
+            $args['body']                    = wp_json_encode($body);
+            $this->log(sprintf('%s %s payload: %s', $method, $path, $this->redact_for_log($body)));
+        }
+
+        return $this->normalize_json_response(wp_remote_request($url, $args), $operation);
+    }
+
+    /**
      * Cancel / pause / resume a mandate. Signature is HMAC over the mandate uid.
      *
      * @param string $uid    Mandate uid.
@@ -367,8 +467,10 @@ class Paylink_Api {
 
         if ($status < 200 || $status >= 300) {
             return array(
-                'ok'    => false,
-                'error' => $this->extract_error_message($decoded, $body, $status),
+                'ok'     => false,
+                'error'  => $this->extract_error_message($decoded, $body, $status),
+                'errors' => $this->validation_errors($decoded),
+                'status' => $status,
             );
         }
 
@@ -421,9 +523,11 @@ class Paylink_Api {
 
         if ($status < 200 || $status >= 300) {
             return array(
-                'ok'    => false,
-                'error' => $this->extract_error_message($decoded, $body, $status),
-                'data'  => isset($decoded['data']) && is_array($decoded['data']) ? $decoded['data'] : array(),
+                'ok'     => false,
+                'error'  => $this->extract_error_message($decoded, $body, $status),
+                'data'   => isset($decoded['data']) && is_array($decoded['data']) ? $decoded['data'] : array(),
+                'errors' => $this->validation_errors($decoded),
+                'status' => $status,
             );
         }
 
@@ -431,7 +535,23 @@ class Paylink_Api {
             'ok'      => true,
             'data'    => isset($decoded['data']) && is_array($decoded['data']) ? $decoded['data'] : $decoded,
             'message' => isset($decoded['message']) && is_scalar($decoded['message']) ? (string) $decoded['message'] : '',
+            'status'  => $status,
         );
+    }
+
+    /**
+     * The field-to-messages map of a validation error (HTTP 422), or an empty array when the
+     * response carries none.
+     *
+     * @param array|null $decoded Parsed JSON, if any.
+     * @return array<string,array>
+     */
+    private function validation_errors($decoded) {
+        if (!is_array($decoded) || !isset($decoded['errors']) || !is_array($decoded['errors'])) {
+            return array();
+        }
+
+        return $decoded['errors'];
     }
 
     /**
@@ -446,7 +566,7 @@ class Paylink_Api {
         $body = '';
 
         foreach ($fields as $name => $value) {
-            $safe_name = str_replace(array("\r", "\n", '"'), '', (string) $name);
+            $safe_name = str_replace(array("\r", "\n", '"'), '', Paylink_Signature::multipart_name($name));
             $body .= '--' . $boundary . $eol;
             $body .= 'Content-Disposition: form-data; name="' . $safe_name . '"' . $eol . $eol;
             $body .= (string) $value . $eol;
