@@ -72,6 +72,10 @@ class WC_Order {
         $this->notes[] = $note;
     }
 
+    public function set_transaction_id($txn) {
+        $this->txn = (string) $txn;
+    }
+
     public function payment_complete($txn = '') {
         $this->status = 'processing';
         $this->txn    = (string) $txn;

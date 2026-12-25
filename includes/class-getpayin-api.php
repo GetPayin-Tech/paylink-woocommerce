@@ -40,6 +40,10 @@ class Paylink_Api {
     const OPERATION_MANDATE_PREFIX = 'integration.v2.recurring.';
     const CHECK_STATUS_ENDPOINT    = '/api/integration/check-status';
     const OPERATION_CHECK_STATUS   = 'integration.check-status';
+    const SETTLE_ENDPOINT          = '/api/integration/settle';
+    const OPERATION_SETTLE         = 'integration.settle';
+    const REVERSE_ENDPOINT         = '/api/integration/reverse-authorization';
+    const OPERATION_REVERSE        = 'integration.reverse-authorization';
 
     /**
      * Resolved API base URL (no trailing slash).
@@ -133,6 +137,37 @@ class Paylink_Api {
         return $this->post_signed(
             self::CHECK_STATUS_ENDPOINT,
             self::OPERATION_CHECK_STATUS,
+            array('invoice_id' => (string) $invoice_id)
+        );
+    }
+
+    /**
+     * Capture an authorized invoice (`/settle`). The amount is in the invoice currency, in major
+     * units (100.00 is one hundred pounds), as a decimal string; GetPayIn refuses an amount
+     * that is more than is due.
+     *
+     * @param string $invoice_id GetPayIn invoice id.
+     * @param string $amount     Amount to capture, major units, for example "100.00".
+     * @return array { @type bool $ok, @type array $data, @type string $message, @type string $error }
+     */
+    public function settle($invoice_id, $amount) {
+        return $this->post_signed(
+            self::SETTLE_ENDPOINT,
+            self::OPERATION_SETTLE,
+            array('invoice_id' => (string) $invoice_id, 'amount' => (string) $amount)
+        );
+    }
+
+    /**
+     * Release the hold of an authorized invoice (`/reverse-authorization`).
+     *
+     * @param string $invoice_id GetPayIn invoice id.
+     * @return array { @type bool $ok, @type array $data, @type string $message, @type string $error }
+     */
+    public function reverse_authorization($invoice_id) {
+        return $this->post_signed(
+            self::REVERSE_ENDPOINT,
+            self::OPERATION_REVERSE,
             array('invoice_id' => (string) $invoice_id)
         );
     }

@@ -23,6 +23,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const META_MANDATE_ID       = '_paylink_mandate_id';
     const META_MANDATE_STATUS   = '_paylink_mandate_status';
     const META_EXTERNAL_REF     = '_paylink_external_reference';
+    const META_AUTHORIZED       = '_paylink_authorized_invoice';
     const META_RETURN_STATE     = '_paylink_return_state';
     const META_STATE_PREFIX     = '_paylink_return_state_';
     const API_ENDPOINT_LIVE     = 'https://pay.getpayin.com';
@@ -167,6 +168,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         add_action('woocommerce_api_paylink_webhook', array($this, 'handle_webhook'));
         add_action('woocommerce_api_paylink_return', array($this, 'handle_payment_return'));
         add_action('woocommerce_api_paylink_health', array($this, 'handle_health_check'));
+        add_action('woocommerce_order_status_changed', array($this, 'handle_status_change'), 10, 4);
         add_action('wp_enqueue_scripts', array($this, 'payment_scripts'));
         add_action('woocommerce_admin_order_data_after_billing_address', array($this, 'render_admin_order_meta'));
         add_action('woocommerce_receipt_' . $this->id, array($this, 'render_iframe_receipt'));
@@ -258,7 +260,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                     'capture'   => __('Capture — charge the card immediately', 'paylink-woocommerce'),
                     'authorize' => __('Authorize — hold funds, capture later', 'paylink-woocommerce'),
                 ),
-                'description' => __('Authorize places a hold and marks the order “On hold”; capture the funds later from your GetPayIn dashboard. Requires authorize mode enabled on your account.', 'paylink-woocommerce'),
+                'description' => __('Authorize places a hold and marks the order “On hold”. Moving the order to Processing or Completed captures the funds; moving it to Cancelled releases the hold. Requires authorize mode enabled on your account.', 'paylink-woocommerce'),
                 'desc_tip'    => true,
             ),
             'installments_enabled' => array(
@@ -1873,6 +1875,111 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
+     * Capture or release an authorized payment when the merchant acts on the order.
+     *
+     * With Payment action set to Authorize, the order waits on hold with the shopper's funds held
+     * and not taken. Moving it on to Processing or Completed captures the payment (settle, for
+     * the order total); moving it to Cancelled or Failed releases the hold (reverse
+     * authorization). A capture that GetPayIn refuses puts the order back on hold with a note, so
+     * an order is never shipped on a payment that was not taken. An order that holds no
+     * authorization, or that is not paid with this gateway, is left alone.
+     *
+     * @param int      $order_id Order ID.
+     * @param string   $from     Previous status, without the wc- prefix.
+     * @param string   $to       New status, without the wc- prefix.
+     * @param WC_Order $order    Order instance.
+     * @return void
+     */
+    public function handle_status_change($order_id, $from, $to, $order = null) {
+        if (!$order instanceof WC_Order) {
+            $order = wc_get_order($order_id);
+        }
+
+        if (!$order instanceof WC_Order || $order->get_payment_method() !== self::GATEWAY_ID || $from !== 'on-hold') {
+            return;
+        }
+
+        $invoice_id = (string) $order->get_meta(self::META_AUTHORIZED);
+
+        if ($invoice_id === '') {
+            return;
+        }
+
+        if (in_array($to, array('processing', 'completed'), true)) {
+            $this->capture_authorization($order, $invoice_id);
+        } elseif (in_array($to, array('cancelled', 'failed'), true)) {
+            $this->release_authorization($order, $invoice_id);
+        }
+    }
+
+    /**
+     * Capture an authorized invoice for the order total.
+     *
+     * @param WC_Order $order      Order instance.
+     * @param string   $invoice_id Authorized GetPayIn invoice.
+     * @return void
+     */
+    private function capture_authorization($order, $invoice_id) {
+        $amount = $this->normalize_amount($order->get_total(), $order->get_currency());
+        $result = $this->api()->settle($invoice_id, $amount);
+
+        if (empty($result['ok'])) {
+            $error = isset($result['error']) ? $result['error'] : __('unknown error', 'paylink-woocommerce');
+            $this->log(sprintf('Capture of invoice %s for order #%d failed: %s', $invoice_id, $order->get_id(), $error), 'error');
+            $order->update_status('on-hold', sprintf(
+                /* translators: %s: error detail from GetPayIn */
+                __('GetPayIn could not capture the authorized payment: %s. The order is back on hold.', 'paylink-woocommerce'),
+                wp_strip_all_tags($error)
+            ));
+
+            return;
+        }
+
+        $order->delete_meta_data(self::META_AUTHORIZED);
+        $order->set_transaction_id($invoice_id);
+        $order->save();
+        $order->add_order_note(sprintf(
+            /* translators: 1: amount, 2: currency, 3: GetPayIn invoice ID */
+            __('GetPayIn captured %1$s %2$s (invoice %3$s).', 'paylink-woocommerce'),
+            $amount,
+            $order->get_currency(),
+            $invoice_id
+        ));
+        $this->log(sprintf('Captured invoice %s for order #%d', $invoice_id, $order->get_id()));
+    }
+
+    /**
+     * Release the hold of an authorized invoice.
+     *
+     * @param WC_Order $order      Order instance.
+     * @param string   $invoice_id Authorized GetPayIn invoice.
+     * @return void
+     */
+    private function release_authorization($order, $invoice_id) {
+        $result = $this->api()->reverse_authorization($invoice_id);
+
+        if (empty($result['ok'])) {
+            $error = isset($result['error']) ? $result['error'] : __('unknown error', 'paylink-woocommerce');
+            $this->log(sprintf('Release of invoice %s for order #%d failed: %s', $invoice_id, $order->get_id(), $error), 'error');
+            $order->add_order_note(sprintf(
+                /* translators: %s: error detail from GetPayIn */
+                __('GetPayIn could not release the held funds: %s. Release them from your GetPayIn dashboard.', 'paylink-woocommerce'),
+                wp_strip_all_tags($error)
+            ));
+
+            return;
+        }
+
+        $order->delete_meta_data(self::META_AUTHORIZED);
+        $order->save();
+        $order->add_order_note(sprintf(
+            /* translators: %s: GetPayIn invoice ID */
+            __('GetPayIn released the held funds (invoice %s).', 'paylink-woocommerce'),
+            $invoice_id
+        ));
+    }
+
+    /**
      * Handle webhook from GetPayIn.
      */
     public function handle_webhook() {
@@ -2191,7 +2298,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      */
     private function process_webhook_payment($payload) {
         $invoice_id = $payload['invoice_id'];
-        $status     = $payload['status'];
+        $status     = $this->status_for_event(isset($payload['event']) ? (string) $payload['event'] : '', $payload['status']);
 
         $order = $this->find_order_by_invoice_id($invoice_id);
 
@@ -2305,6 +2412,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             case 'paid':
             case 'processing':
                 if (!$order->is_paid()) {
+                    $order->delete_meta_data(self::META_AUTHORIZED);
                     $order->update_meta_data(self::META_INVOICE_ID, (string) $invoice_id);
                     $order->payment_complete($invoice_id);
                     $order->add_order_note(sprintf(
@@ -2364,6 +2472,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                     return 'success';
                 }
 
+                if ($this->holds_authorization($order)) {
+                    $this->log(sprintf('Ignored unpaid status for order #%d, which holds an authorization (source: %s)', $order->get_id(), $source));
+
+                    return 'authorized';
+                }
+
                 $order->update_status('pending', sprintf(
                     /* translators: %s: notification context */
                     __('Payment marked unpaid via GetPayIn (%s).', 'paylink-woocommerce'),
@@ -2396,6 +2510,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                     return 'success';
                 }
 
+                if ($this->holds_authorization($order)) {
+                    $this->log(sprintf('Ignored pending status for order #%d, which holds an authorization (source: %s)', $order->get_id(), $source));
+
+                    return 'authorized';
+                }
+
                 $order->update_status('pending', sprintf(
                     /* translators: %s: notification context */
                     __('Payment pending via GetPayIn (%s).', 'paylink-woocommerce'),
@@ -2406,6 +2526,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
             case 'authorized':
                 if (!$order->is_paid()) {
+                    $order->update_meta_data(self::META_AUTHORIZED, (string) $invoice_id);
                     $order->update_status('on-hold', sprintf(
                         /* translators: %s: notification context */
                         __('Payment authorized via GetPayIn — awaiting capture (%s).', 'paylink-woocommerce'),
@@ -2430,6 +2551,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             case 'voided':
             case 'reversed':
                 if (!$order->is_paid()) {
+                    $order->delete_meta_data(self::META_AUTHORIZED);
                     $order->update_status('cancelled', sprintf(
                         /* translators: %s: notification context */
                         __('Authorization voided/reversed via GetPayIn (%s).', 'paylink-woocommerce'),
@@ -2576,7 +2698,68 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             return null;
         }
 
-        return $this->normalize_gateway_payload($params);
+        $normalized          = $this->normalize_gateway_payload($params);
+        $normalized['event'] = $this->verified_event($params);
+
+        return $normalized;
+    }
+
+    /**
+     * The event name of a webhook, only when `signature_v2` verified it. Version 1 leaves the
+     * event out of what it signs, so under version 1 alone it is not believed.
+     *
+     * @param array $params Verified callback payload.
+     * @return string
+     */
+    private function verified_event(array $params) {
+        if (!array_key_exists('signature_v2', $params) || !isset($params['event']) || !is_string($params['event'])) {
+            return '';
+        }
+
+        return trim($params['event']);
+    }
+
+    /**
+     * The order status a webhook event stands for when the `invoice_status` alone does not say.
+     * The installment events (plan activated, charged, payment failed, suspended, completed)
+     * say where an installment plan stands: the invoice is PARTIALLY_PAID until the plan is
+     * paid in full. `installment.plan_completed` pays the order only when its `invoice_status`
+     * is PAID; with any other status it is handled by that status like any other webhook.
+     * `invoice.authorized` and `invoice.authorization_reversed` both carry `invoice_status` UNPAID, because the invoice is not paid; the event
+     * says what happened. The event is read only when it was verified.
+     *
+     * @param string $event  Verified event name, or ''.
+     * @param string $status The `invoice_status` of the webhook.
+     * @return string
+     */
+    private function status_for_event($event, $status) {
+        $installment = array(
+            'installment.plan_activated'  => 'PARTIALLY_PAID',
+            'installment.charged'         => 'PARTIALLY_PAID',
+            'installment.payment_failed'  => 'installment_failed',
+            'installment.plan_suspended'  => 'installment_suspended',
+        );
+
+        if ($event === 'invoice.authorized') {
+            return 'AUTHORIZED';
+        }
+
+        if ($event === 'invoice.authorization_reversed') {
+            return 'REVERSED';
+        }
+
+        return $status;
+    }
+
+    /**
+     * Whether an order is on hold because its payment was authorized and not yet captured. A
+     * later notification that the invoice is unpaid or pending must not drop it to pending.
+     *
+     * @param WC_Order $order Order instance.
+     * @return bool
+     */
+    private function holds_authorization($order) {
+        return $order->has_status('on-hold') && (string) $order->get_meta(self::META_AUTHORIZED) !== '';
     }
 
     /**

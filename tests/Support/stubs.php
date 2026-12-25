@@ -229,3 +229,10 @@ function wp_http_validate_url($url) {
 
     return $url . (strpos($url, '?') === false ? '?' : '&') . $query;
 }
+function wc_get_price_decimals() {
+    return 2;
+}
+
+function wc_format_decimal($amount, $decimals = 2) {
+    return number_format((float) $amount, (int) $decimals, '.', '');
+}

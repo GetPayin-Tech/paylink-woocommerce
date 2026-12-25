@@ -25,8 +25,16 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   browser return whose `state` differs is refused. It is an extra check on the link;
   the signature is still what proves the result.
 
+- **Authorize mode captures and releases from the order.** With Payment action set to
+  Authorize, moving the held order to Processing or Completed captures the payment
+  for the order total, and moving it to Cancelled releases the hold. A capture that
+  GetPayIn refuses puts the order back on hold with a note.
+
 ### Fixed
 
+- **An authorized payment keeps its order on hold.** The `invoice.authorized` webhook
+  reports the invoice as unpaid, and the order used to drop back to pending. It now
+  stays on hold, and an authorization that is reversed cancels the order.
 - **A payment GetPayIn is still confirming is no longer reported as failed.** When the
   bank's answer is lost, GetPayIn holds the payment and sends the shopper back with an
   unpaid result, the same as a decline. The plugin now asks GetPayIn for the invoice
