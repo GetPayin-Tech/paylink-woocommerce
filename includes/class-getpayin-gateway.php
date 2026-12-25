@@ -27,6 +27,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const META_EXTERNAL_REF     = '_paylink_external_reference';
     const META_AUTHORIZED       = '_paylink_authorized_invoice';
     const META_OWN_REFUNDS      = '_paylink_own_refunds';
+    const META_PENDING_REFUNDS  = '_paylink_pending_refunds';
     const META_REFUND_EVENTS    = '_paylink_refund_events';
     const META_RETURN_STATE     = '_paylink_return_state';
     const META_STATE_PREFIX     = '_paylink_return_state_';
@@ -42,6 +43,13 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const CARD_STEPUP_ROUTE     = 'paylink_card_stepup';
     const META_CARD_AUTH        = '_paylink_card_authentication';
     const META_TOKENIZE         = '_paylink_tokenize';
+
+    /**
+     * How long, in seconds, a refund the plugin sent stays remembered: the Idempotency-Key of a
+     * refund whose answer was lost, and the expectation of its own webhook. After that a refund
+     * of the same amount is a new refund, and a refund webhook of that amount is not the plugin's.
+     */
+    const REFUND_MEMORY_TTL = 86400;
 
     /**
      * Currencies supported by the GetPayIn `/api/integration/init` endpoint.
@@ -2037,10 +2045,13 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     /**
      * Refund an order through GetPayIn, in full or in part (WooCommerce calls this from the
      * order's Refund button). The amount is sent in the order currency, in major units. The
-     * request carries an Idempotency-Key made from the order, the amount and the refunds the order
-     * already has, so a retry of the same refund is not taken twice while a second partial refund
-     * of the same amount is. The refund is remembered, so the `invoice.refunded` webhook that
-     * follows is not recorded a second time.
+     * request carries an Idempotency-Key that is stored on the order, with the amount, before the
+     * call. When the answer is lost (a timeout, a dropped connection, a server error) the record
+     * stays, and the next refund of the same amount reuses its key, so GetPayIn answers with the
+     * first refund instead of taking the money out twice. A definite answer clears the record,
+     * and so does the passing of a day. The plugin's own `invoice.refunded` webhook is expected
+     * from the moment the call is made, so it is not recorded a second time whether it arrives
+     * before or after the reply.
      *
      * @param int        $order_id Order ID.
      * @param float|null $amount   Amount to refund.
@@ -2064,17 +2075,31 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         }
 
         $formatted = $this->refund_amount_string($amount);
-        $key       = 'wc_refund_' . (int) $order_id . '_' . substr(hash('sha256', $invoice_id . '|' . $formatted . '|' . count($order->get_refunds())), 0, 16);
-        $result    = $this->api()->refund($invoice_id, $formatted, $key);
+        $key       = $this->pending_refund_key($order, $formatted);
+
+        if ($key === '') {
+            $key = 'wc_refund_' . (int) $order_id . '_' . substr(hash('sha256', $invoice_id . '|' . $formatted . '|' . wp_generate_password(32, false, false)), 0, 16);
+            $order->add_meta_data(self::META_PENDING_REFUNDS, $formatted . '|' . $key . '|' . time(), false);
+            $order->add_meta_data(self::META_OWN_REFUNDS, $formatted . '|' . time(), false);
+            $order->save();
+        }
+
+        $result = $this->api()->refund($invoice_id, $formatted, $key);
 
         if (empty($result['ok'])) {
             $error = isset($result['error']) ? $result['error'] : __('unknown error', 'paylink-woocommerce');
             $this->log(sprintf('Refund of %s for order #%d failed: %s', $formatted, $order->get_id(), $error), 'error');
 
+            if ($this->refund_answer_is_definite($result)) {
+                $this->forget_pending_refund($order, $formatted);
+                $this->take_own_refund($order, $formatted);
+                $order->save();
+            }
+
             return new WP_Error('paylink_refund_failed', wp_strip_all_tags($error));
         }
 
-        $order->add_meta_data(self::META_OWN_REFUNDS, $formatted, false);
+        $this->forget_pending_refund($order, $formatted);
         $order->add_order_note(sprintf(
             /* translators: 1: amount, 2: currency, 3: GetPayIn invoice ID */
             __('GetPayIn refunded %1$s %2$s (invoice %3$s).', 'paylink-woocommerce'),
@@ -2085,6 +2110,119 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         $order->save();
 
         return true;
+    }
+
+    /**
+     * The refund records of an order that are still fresh, as lists of their parts. A record is
+     * `amount|key|time` (pending) or `amount|time` (own). One older than the memory time, or
+     * one in an earlier format, is dropped from the order here.
+     *
+     * @param WC_Order $order Order instance.
+     * @param string   $meta  META_PENDING_REFUNDS or META_OWN_REFUNDS.
+     * @return array[]
+     */
+    private function fresh_refund_records($order, $meta) {
+        $all   = $this->meta_values($order, $meta);
+        $fresh = array();
+
+        foreach ($all as $record) {
+            $parts = explode('|', $record);
+            $time  = (int) end($parts);
+
+            if (count($parts) >= 2 && $time > time() - self::REFUND_MEMORY_TTL) {
+                $fresh[] = $parts;
+            }
+        }
+
+        if (count($fresh) !== count($all)) {
+            $order->delete_meta_data($meta);
+            foreach ($fresh as $parts) {
+                $order->add_meta_data($meta, implode('|', $parts), false);
+            }
+        }
+
+        return $fresh;
+    }
+
+    /**
+     * The Idempotency-Key of a refund of this amount whose answer was never seen, or an empty
+     * string. Sending the next refund of that amount with it makes GetPayIn answer with the
+     * first refund instead of taking the money out a second time.
+     *
+     * @param WC_Order $order  Order instance.
+     * @param string   $amount Refund amount, two decimals.
+     * @return string
+     */
+    private function pending_refund_key($order, $amount) {
+        foreach ($this->fresh_refund_records($order, self::META_PENDING_REFUNDS) as $parts) {
+            if (count($parts) === 3 && $parts[0] === $amount) {
+                return $parts[1];
+            }
+        }
+
+        return '';
+    }
+
+    /**
+     * Forget the pending refund of this amount: GetPayIn gave a definite answer, so its key is
+     * not needed again.
+     *
+     * @param WC_Order $order  Order instance.
+     * @param string   $amount Refund amount, two decimals.
+     * @return void
+     */
+    private function forget_pending_refund($order, $amount) {
+        $keep = array_filter($this->fresh_refund_records($order, self::META_PENDING_REFUNDS), static function ($parts) use ($amount) {
+            return $parts[0] !== $amount;
+        });
+
+        $order->delete_meta_data(self::META_PENDING_REFUNDS);
+        foreach ($keep as $parts) {
+            $order->add_meta_data(self::META_PENDING_REFUNDS, implode('|', $parts), false);
+        }
+    }
+
+    /**
+     * Take one own-refund marker of this amount off the order, if there is one: the webhook of
+     * a refund the plugin sent is expected once, and a marker whose refund failed is removed so
+     * it cannot swallow a later refund of the same amount made in the dashboard.
+     *
+     * @param WC_Order $order  Order instance.
+     * @param string   $amount Refund amount, two decimals.
+     * @return bool Whether a marker was taken.
+     */
+    private function take_own_refund($order, $amount) {
+        $records = $this->fresh_refund_records($order, self::META_OWN_REFUNDS);
+        $taken   = false;
+        $keep    = array();
+
+        foreach ($records as $parts) {
+            if (!$taken && $parts[0] === $amount) {
+                $taken = true;
+                continue;
+            }
+            $keep[] = $parts;
+        }
+
+        $order->delete_meta_data(self::META_OWN_REFUNDS);
+        foreach ($keep as $parts) {
+            $order->add_meta_data(self::META_OWN_REFUNDS, implode('|', $parts), false);
+        }
+
+        return $taken;
+    }
+
+    /**
+     * Whether a failed refund call got an answer from GetPayIn that settles it: a refusal, not
+     * a lost connection, a timeout or a server error, where the refund may have been taken.
+     *
+     * @param array $result Result of Paylink_Api::refund().
+     * @return bool
+     */
+    private function refund_answer_is_definite(array $result) {
+        $status = isset($result['status']) ? (int) $result['status'] : 0;
+
+        return $status >= 400 && $status < 500 && $status !== 408;
     }
 
     /**
@@ -2118,15 +2256,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
         $order->add_meta_data(self::META_REFUND_EVENTS, $delivery, false);
 
-        $own = $this->meta_values($order, self::META_OWN_REFUNDS);
-        $at  = array_search($amount, $own, true);
-
-        if ($at !== false) {
-            unset($own[$at]);
-            $order->delete_meta_data(self::META_OWN_REFUNDS);
-            foreach ($own as $remaining) {
-                $order->add_meta_data(self::META_OWN_REFUNDS, $remaining, false);
-            }
+        if ($this->take_own_refund($order, $amount)) {
             $order->save();
 
             return;

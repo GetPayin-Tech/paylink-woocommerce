@@ -36,6 +36,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   GetPayIn, in full or for part of the amount, and records the refund on the order. The
   refund-by-email instructions are gone. A refund made in the GetPayIn dashboard is
   recorded on the order too, and a refund the plugin made itself is not recorded twice.
+  When the answer to a refund is lost (a timeout, for example) and you try again for the
+  same amount, the retry reuses the first request's key, so the customer is never refunded
+  twice.
 
 - **A warning when webhooks cannot arrive.** GetPayIn delivers webhooks only to a public
   https address and does not follow redirects. The settings screen now warns when the
