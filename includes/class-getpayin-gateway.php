@@ -1920,9 +1920,10 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * request carries no amount, so a changed price would otherwise keep the key. A retry of the
      * same request for the same order carries the same key, so it never creates a duplicate
      * GetPayIn invoice. When the details change before the shopper pays (a corrected email or
-     * address, a changed total, a changed plugin setting), the hash changes and so does the key:
-     * GetPayIn refuses a key reused with a different request, so reusing the old one would leave
-     * the shopper unable to pay. The token and the signatures are left out of the hash; the
+     * address, a changed total, a changed plugin setting), the hash changes and so does the key.
+     * Depending on the integration, GetPayIn either refuses a key reused with a different request,
+     * which would leave the shopper unable to pay, or returns the first invoice again, which would
+     * charge the old details. The token and the signatures are left out of the hash; the
      * fields are sorted so their order never matters. At most 64 characters, GetPayIn's limit.
      *
      * @param WC_Order $order    Order instance.
