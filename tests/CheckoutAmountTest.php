@@ -1,13 +1,13 @@
 <?php
 /**
- * The order total decides which checkout request is a retry: a changed total is a new
- * request, never a repeat of the first one.
+ * The order total decides which checkout request is a retry and which checkout link can be
+ * reused: a changed total is a new request, never a repeat of the first one.
  *
  * @package GetPayIn_WooCommerce
  */
 
 /**
- * The Idempotency-Key follows the order total.
+ * Idempotency-Key and checkout link reuse follow the order total.
  */
 class CheckoutAmountTest extends GatewayTestCase {
 
@@ -36,5 +36,38 @@ class CheckoutAmountTest extends GatewayTestCase {
         $this->assertNotSame($this->items_key('500.00'), $this->items_key('400.00'));
         $this->assertNotSame($this->items_key('500.00', 'EGP'), $this->items_key('500.00', 'USD'));
         $this->assertLessThanOrEqual(64, strlen($this->items_key('500.00')));
+    }
+
+    /**
+     * An unexpired checkout link is reused while the total and currency are the same.
+     */
+    public function test_a_checkout_link_is_reused_while_the_total_is_unchanged() {
+        $order = $this->order_with_invoice(7, '501');
+        $order->update_meta_data(WC_Gateway_Paylink::META_CHECKOUT_URL, 'https://pay.example.test/c/501');
+        $order->update_meta_data(WC_Gateway_Paylink::META_CHECKOUT_TOTAL, '100.00 EGP');
+
+        $this->assertSame('https://pay.example.test/c/501', $this->call($this->gateway(), 'get_reusable_checkout_url', array($order)));
+    }
+
+    /**
+     * A resumed cart with another total, another currency, or a link saved without a total does
+     * not reuse the old link.
+     */
+    public function test_a_checkout_link_is_not_reused_after_the_total_changes() {
+        $order = $this->order_with_invoice(7, '501');
+        $order->update_meta_data(WC_Gateway_Paylink::META_CHECKOUT_URL, 'https://pay.example.test/c/501');
+        $order->update_meta_data(WC_Gateway_Paylink::META_CHECKOUT_TOTAL, '100.00 EGP');
+        $gateway = $this->gateway();
+
+        $order->total = '120.00';
+        $this->assertSame('', $this->call($gateway, 'get_reusable_checkout_url', array($order)));
+
+        $order->total    = '100.00';
+        $order->currency = 'USD';
+        $this->assertSame('', $this->call($gateway, 'get_reusable_checkout_url', array($order)));
+
+        $order->currency = 'EGP';
+        $order->delete_meta_data(WC_Gateway_Paylink::META_CHECKOUT_TOTAL);
+        $this->assertSame('', $this->call($gateway, 'get_reusable_checkout_url', array($order)));
     }
 }

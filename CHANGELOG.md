@@ -76,7 +76,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `=` instead of being altered on the way.
 - **A changed order total is never sent under the first request's key.** The
   Idempotency-Key of the checkout request now includes the order total and currency, also
-  when the order is sent as products.
+  when the order is sent as products. An open checkout link is reused only while the
+  order total and currency are the ones it was issued for, so a resumed cart with another
+  total gets a new checkout.
 - **An order paid by installment plan at checkout is updated.** Notifications of a plan
   carry a mandate id, and with WooCommerce Subscriptions active they still reach the
   order: it is held while the plan

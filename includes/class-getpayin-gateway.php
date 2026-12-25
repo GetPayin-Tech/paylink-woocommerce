@@ -22,6 +22,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const META_INVOICE_IDS      = '_paylink_invoice_ids';
     const META_CHECKOUT_URL     = '_paylink_checkout_url';
     const META_CHECKOUT_EXPIRES = '_paylink_checkout_expires_at';
+    const META_CHECKOUT_TOTAL   = '_paylink_checkout_total';
     const META_MANDATE_ID       = '_paylink_mandate_id';
     const META_MANDATE_STATUS   = '_paylink_mandate_status';
     const META_EXTERNAL_REF     = '_paylink_external_reference';
@@ -1498,6 +1499,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             $order->update_meta_data(self::META_INVOICE_ID, $invoice_id);
             $order->update_meta_data(self::META_CHECKOUT_URL, $checkout_url);
             $order->update_meta_data(self::META_CHECKOUT_EXPIRES, $result['expires_at']);
+            $order->update_meta_data(self::META_CHECKOUT_TOTAL, $this->order_total_signature($order));
             $order->save();
 
             $order->add_order_note(sprintf(
@@ -2938,6 +2940,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                     $this->close_card_attempt($order);
                     $order->delete_meta_data(self::META_CHECKOUT_URL);
                     $order->delete_meta_data(self::META_CHECKOUT_EXPIRES);
+                    $order->delete_meta_data(self::META_CHECKOUT_TOTAL);
                     $order->update_status('failed', sprintf(
                         /* translators: %s: notification context */
                         __('Payment failed via GetPayIn (%s).', 'paylink-woocommerce'),
@@ -3500,7 +3503,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
 
     /**
-     * The order total and currency as one string, in the amount format sent to GetPayIn.
+     * The order total and currency as one string, in the amount format sent to GetPayIn. Kept
+     * with a checkout link so the link is reused only while the order still costs the same.
      *
      * @param WC_Order $order Order instance.
      * @return string
@@ -3510,7 +3514,9 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * Return a still-usable GetPayIn checkout URL for the given order, or empty string.
+     * Return a still-usable GetPayIn checkout URL for the given order, or empty string. The link
+     * is reused only when it is unexpired, the order is unpaid and open, and the order total and
+     * currency are still those the link was issued for (a resumed cart can change them).
      *
      * @param WC_Order $order Order instance.
      * @return string
@@ -3536,6 +3542,10 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         }
 
         if ($this->is_checkout_expired((string) $order->get_meta(self::META_CHECKOUT_EXPIRES))) {
+            return '';
+        }
+
+        if ((string) $order->get_meta(self::META_CHECKOUT_TOTAL) !== $this->order_total_signature($order)) {
             return '';
         }
 

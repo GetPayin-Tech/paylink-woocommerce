@@ -79,6 +79,7 @@ class HeldPaymentTest extends GatewayTestCase {
     public function test_the_pay_page_reuses_the_same_invoice() {
         $order = $this->order_with_invoice(10, '501');
         $order->update_meta_data(WC_Gateway_Paylink::META_CHECKOUT_URL, 'https://pay.example.test/c/501');
+        $order->update_meta_data(WC_Gateway_Paylink::META_CHECKOUT_TOTAL, '100.00 EGP');
         $this->status_answers('UNPAID');
         $this->run_return($this->gateway(), $this->return_params('UNPAID', self::HELD));
         $sent = count($GLOBALS['paylink_test']['http']);
