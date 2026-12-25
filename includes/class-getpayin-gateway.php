@@ -17,6 +17,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const GATEWAY_ID            = 'paylink';
     const TEXT_DOMAIN           = 'paylink-woocommerce';
     const META_INVOICE_ID       = '_paylink_invoice_id';
+    const META_INVOICE_IDS      = '_paylink_invoice_ids';
     const META_CHECKOUT_URL     = '_paylink_checkout_url';
     const META_CHECKOUT_EXPIRES = '_paylink_checkout_expires_at';
     const META_MANDATE_ID       = '_paylink_mandate_id';
@@ -1391,6 +1392,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             $checkout_url = $result['checkout_url'];
             $invoice_id   = $result['invoice_id'];
 
+            $this->remember_invoice($order, (string) $invoice_id);
             $order->update_meta_data(self::META_INVOICE_ID, $invoice_id);
             $order->update_meta_data(self::META_CHECKOUT_URL, $checkout_url);
             $order->update_meta_data(self::META_CHECKOUT_EXPIRES, $result['expires_at']);
@@ -1667,6 +1669,42 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         ksort($fields);
 
         return substr('wc_' . $order->get_order_key(), 0, 47) . '_' . substr(hash('sha256', (string) wp_json_encode($fields)), 0, 16);
+    }
+
+    /**
+     * Keep every GetPayIn invoice issued for an order, so a payment on an earlier one is still
+     * matched to the order. The order can get a new invoice when its details change before the
+     * shopper pays (the Idempotency-Key changes with them); the earlier checkout page may still be
+     * open, so a webhook for it must find the order too. When a new invoice replaces an earlier
+     * one, an order note says so.
+     *
+     * @param WC_Order $order      Order instance.
+     * @param string   $invoice_id The invoice just issued.
+     * @return void
+     */
+    private function remember_invoice($order, $invoice_id) {
+        $previous = (string) $order->get_meta(self::META_INVOICE_ID);
+        $known    = array_map(static function ($meta) {
+            return is_object($meta) && isset($meta->value) ? (string) $meta->value : (string) $meta;
+        }, (array) $order->get_meta(self::META_INVOICE_IDS, false));
+
+        if ($previous !== '' && !in_array($previous, $known, true)) {
+            $order->add_meta_data(self::META_INVOICE_IDS, $previous, false);
+            $known[] = $previous;
+        }
+
+        if (!in_array($invoice_id, $known, true)) {
+            $order->add_meta_data(self::META_INVOICE_IDS, $invoice_id, false);
+        }
+
+        if ($previous !== '' && $previous !== $invoice_id) {
+            $order->add_order_note(sprintf(
+                /* translators: 1: new GetPayIn invoice ID, 2: earlier GetPayIn invoice ID */
+                __('GetPayIn invoice %1$s replaces invoice %2$s, as the order details changed. A payment on either one is matched to this order.', 'paylink-woocommerce'),
+                $invoice_id,
+                $previous
+            ));
+        }
     }
 
     /**
@@ -2052,7 +2090,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * Locate an order using the stored GetPayIn invoice ID.
+     * Locate an order using a GetPayIn invoice ID issued for it: the current one, or an earlier
+     * one the order kept when its details changed.
      *
      * @param string $invoice_id GetPayIn invoice identifier.
      * @return WC_Order|false
@@ -2065,8 +2104,14 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         $orders = wc_get_orders(array(
             'limit'      => 1,
             'meta_query' => array(
+                'relation' => 'OR',
                 array(
                     'key'     => self::META_INVOICE_ID,
+                    'value'   => $invoice_id,
+                    'compare' => '=',
+                ),
+                array(
+                    'key'     => self::META_INVOICE_IDS,
                     'value'   => $invoice_id,
                     'compare' => '=',
                 ),

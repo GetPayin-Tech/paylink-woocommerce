@@ -15,6 +15,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   plugin setting) gets its own key, while a true retry of the same checkout still
   reuses the first invoice. GetPayIn refuses a key that is reused with a different
   request.
+- **A payment on an earlier GetPayIn invoice of the same order is still matched to
+  the order.** When an order's details change and it gets a new invoice, the plugin
+  keeps the earlier invoice ids too, so a shopper who pays in a checkout page that
+  was still open marks the order paid. An order note says which invoice replaced
+  which.
 
 ## [1.2.0]
 
