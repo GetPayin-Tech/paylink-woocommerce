@@ -38,6 +38,8 @@ class Paylink_Api {
     const OPERATION_INIT           = 'integration.v2.init';
     const OPERATION_RECURRING_INIT = 'integration.v2.recurring.init';
     const OPERATION_MANDATE_PREFIX = 'integration.v2.recurring.';
+    const CHECK_STATUS_ENDPOINT    = '/api/integration/check-status';
+    const OPERATION_CHECK_STATUS   = 'integration.check-status';
 
     /**
      * Resolved API base URL (no trailing slash).
@@ -117,6 +119,54 @@ class Paylink_Api {
      */
     public function create_recurring(array $signed, $idempotency_key = null) {
         return $this->post_checkout(self::RECURRING_INIT_ENDPOINT, $signed, array(), $idempotency_key, 'mandate_id');
+    }
+
+    /**
+     * Ask GetPayIn for the current status of an invoice (`/check-status`). It is a question, not
+     * an instruction: an invoice that is not paid is an ordinary answer, `paid_status` UNPAID.
+     * An answer that was lost on the way may come back as PAID.
+     *
+     * @param string $invoice_id GetPayIn invoice id.
+     * @return array { @type bool $ok, @type array $data (invoice_id, paid_status, auth_code, external_reference), @type string $message, @type string $error }
+     */
+    public function check_status($invoice_id) {
+        return $this->post_signed(
+            self::CHECK_STATUS_ENDPOINT,
+            self::OPERATION_CHECK_STATUS,
+            array('invoice_id' => (string) $invoice_id)
+        );
+    }
+
+    /**
+     * POST a signed JSON request to an integration endpoint: the fields are trimmed and signed
+     * with both versions under the endpoint's operation name, and `token` is added.
+     *
+     * @param string $endpoint  API path.
+     * @param string $operation Operation name of the endpoint.
+     * @param array  $signed    Signed fields in the documented field order.
+     * @param array  $headers   Extra request headers (for example Idempotency-Key).
+     * @return array { @type bool $ok, @type array $data, @type string $message, @type string $error }
+     */
+    private function post_signed($endpoint, $operation, array $signed, array $headers = array()) {
+        return $this->send_signed($endpoint, $operation, $this->signed_request($operation, $signed, $headers));
+    }
+
+        $payload                 = $signature['fields'];
+        $payload['token']        = $this->public_token;
+        $payload['signature']    = $signature['signature'];
+        $payload['signature_v2'] = $signature['signature_v2'];
+
+        $url = $this->base_url . $endpoint;
+        $this->log(sprintf('POST %s payload: %s', $url, $this->redact_for_log($payload)));
+
+        $response = wp_remote_post($url, array(
+            'method'  => 'POST',
+            'headers' => array_merge(array('Accept' => 'application/json', 'Content-Type' => 'application/json'), $headers),
+            'body'    => wp_json_encode($payload),
+            'timeout' => 30,
+        ));
+
+        return $this->normalize_json_response($response, $operation);
     }
 
     /**
@@ -311,7 +361,7 @@ class Paylink_Api {
             $decoded = array();
         }
 
-        $this->log(sprintf('Mandate %s response (%d): %s', $context, $status, substr($body, 0, 2000)));
+        $this->log(sprintf('API %s response (%d): %s', $context, $status, substr($body, 0, 2000)));
 
         if ($status < 200 || $status >= 300) {
             return array(
@@ -322,8 +372,9 @@ class Paylink_Api {
         }
 
         return array(
-            'ok'   => true,
-            'data' => isset($decoded['data']) && is_array($decoded['data']) ? $decoded['data'] : $decoded,
+            'ok'      => true,
+            'data'    => isset($decoded['data']) && is_array($decoded['data']) ? $decoded['data'] : $decoded,
+            'message' => isset($decoded['message']) && is_scalar($decoded['message']) ? (string) $decoded['message'] : '',
         );
     }
 

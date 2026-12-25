@@ -36,6 +36,14 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const WEBHOOK_ROUTE         = 'paylink_webhook';
 
     /**
+     * Words of the message GetPayIn gives a payment it is still checking with the bank: the
+     * bank's answer was lost, so the payment may have gone through. Its return link carries
+     * invoice_status UNPAID and success 0, the same as a decline, and this message (signed with
+     * the link) is the only thing that tells them apart.
+     */
+    const HELD_MESSAGE_MARKER   = 'do not pay again';
+
+    /**
      * Currencies supported by the GetPayIn `/api/integration/init` endpoint.
      * Per the official OpenAPI spec.
      */
@@ -2071,6 +2079,10 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             return;
         }
 
+        if (strtolower($status) === 'unpaid' && !$order->is_paid()) {
+            $status = $this->unpaid_return_status($invoice_id, $normalized['message']);
+        }
+
         $result = $this->update_order_status_from_gateway($order, $status, 'redirect', $invoice_id);
 
         switch ($result) {
@@ -2094,6 +2106,11 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 $this->redirect_after_return($order, true);
                 return;
 
+            case 'held':
+                wc_add_notice(__('We are confirming your payment with the bank. Please do not pay again: your order will update as soon as it is confirmed.', 'paylink-woocommerce'), 'notice');
+                $this->redirect_after_return($order, true);
+                return;
+
             case 'retry':
                 wc_add_notice(__('Payment was not completed. Please try again to finish your order.', 'paylink-woocommerce'), 'error');
                 wp_safe_redirect(wc_get_checkout_url());
@@ -2104,6 +2121,43 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 $this->redirect_after_return($order, true);
                 return;
         }
+    }
+
+    /**
+     * Decide what an UNPAID browser return means. A decline and a held payment look the same on
+     * the link (UNPAID, success 0). A held payment is one GetPayIn is still checking with the
+     * bank after the bank's answer was lost: it may yet be paid, and a second payment would
+     * charge the shopper twice.
+     *
+     * The invoice is asked for its status first (the server may have found the payment by now).
+     * PAID means paid. UNPAID is a real decline unless the signed message of the link is the
+     * server's "do not pay again" wording. When the status cannot be had, or is anything else,
+     * the payment is treated as held: the shopper is never invited to pay again on a guess.
+     *
+     * @param string $invoice_id Verified invoice id of the return.
+     * @param string $message    Signed message of the return.
+     * @return string PAID (checked and paid), UNPAID (a decline) or held (confirming or unknown).
+     */
+    private function unpaid_return_status($invoice_id, $message) {
+        $check = $this->api()->check_status($invoice_id);
+
+        if (empty($check['ok'])) {
+            $this->log(sprintf('Status check for invoice %s failed, so the payment is treated as held.', $invoice_id), 'warning');
+
+            return 'held';
+        }
+
+        $paid_status = strtoupper(isset($check['data']['paid_status']) && is_scalar($check['data']['paid_status']) ? (string) $check['data']['paid_status'] : '');
+
+        if ($paid_status === 'PAID') {
+            return 'PAID';
+        }
+
+        if ($paid_status !== 'UNPAID' || stripos((string) $message, self::HELD_MESSAGE_MARKER) !== false) {
+            return 'held';
+        }
+
+        return 'UNPAID';
     }
 
     /**
@@ -2234,7 +2288,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * @param string   $status     Status string from GetPayIn.
      * @param string   $source     Notification source (webhook|redirect).
      * @param string   $invoice_id Invoice identifier from GetPayIn.
-     * @return string Normalised result (success|authorized|failed|pending|retry|refunded|unknown).
+     * @return string Normalised result (success|authorized|failed|pending|held|retry|refunded|unknown).
      */
     private function update_order_status_from_gateway($order, $status, $source, $invoice_id = '') {
         if (!$order instanceof WC_Order) {
@@ -2317,6 +2371,21 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 ));
                 $this->log(sprintf('Payment marked unpaid for order #%d (status: %s, source: %s)', $order->get_id(), $normalized_status, $source));
                 return 'retry';
+
+            case 'held':
+                if ($order->is_paid()) {
+                    return 'success';
+                }
+
+                if (!$order->has_status('on-hold')) {
+                    $order->update_status('pending', sprintf(
+                        /* translators: %s: notification context */
+                        __('GetPayIn is still confirming the payment with the bank (%s). Do not take another payment for this order until it reports a result.', 'paylink-woocommerce'),
+                        $context
+                    ));
+                }
+                $this->log(sprintf('Payment held for order #%d, awaiting the result from GetPayIn (source: %s)', $order->get_id(), $source));
+                return 'held';
 
             case 'pending':
             case 'initiated':
