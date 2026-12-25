@@ -523,3 +523,102 @@ class WC_Payment_Tokens {
         }));
     }
 }
+
+/**
+ * Drop cached copies of an option. The tests keep options in one array, so there is no cache.
+ *
+ * @param string $key   Cache key.
+ * @param string $group Cache group.
+ * @return bool
+ */
+function wp_cache_delete($key, $group = '') {
+    return true;
+}
+
+/**
+ * A database that understands the four statements Paylink_Options sends, on the options array of
+ * the tests. `$race` runs once, just before the next statement, so a test can let another
+ * request act between a read and a write.
+ */
+class Paylink_Test_Wpdb {
+    public $options = 'wp_options';
+
+    /**
+     * A callable run before the next statement, then forgotten.
+     *
+     * @var callable|null
+     */
+    public $race = null;
+
+    /**
+     * @param string $sql  SQL with %s placeholders.
+     * @param mixed  ...$args Values.
+     * @return string Encoded statement.
+     */
+    public function prepare($sql, ...$args) {
+        return json_encode(array($sql, $args));
+    }
+
+    /**
+     * @param string $statement Encoded statement.
+     * @return int Rows changed.
+     */
+    public function query($statement) {
+        $this->run_race();
+        list($sql, $args) = json_decode($statement, true);
+        $rows             = &$GLOBALS['paylink_test']['options'];
+
+        if (strpos($sql, 'INSERT IGNORE') === 0) {
+            if (array_key_exists($args[0], $rows)) {
+                return 0;
+            }
+            $rows[$args[0]] = $args[1];
+
+            return 1;
+        }
+
+        if (strpos($sql, 'UPDATE') === 0) {
+            if (!array_key_exists($args[1], $rows) || (string) $rows[$args[1]] !== (string) $args[2]) {
+                return 0;
+            }
+            $rows[$args[1]] = $args[0];
+
+            return 1;
+        }
+
+        if (strpos($sql, 'DELETE') === 0) {
+            if (!array_key_exists($args[0], $rows) || (string) $rows[$args[0]] !== (string) $args[1]) {
+                return 0;
+            }
+            unset($rows[$args[0]]);
+
+            return 1;
+        }
+
+        return 0;
+    }
+
+    /**
+     * @param string $statement Encoded statement.
+     * @return string|null
+     */
+    public function get_var($statement) {
+        $this->run_race();
+        list(, $args) = json_decode($statement, true);
+
+        return array_key_exists($args[0], $GLOBALS['paylink_test']['options']) ? (string) $GLOBALS['paylink_test']['options'][$args[0]] : null;
+    }
+
+    /**
+     * @return void
+     */
+    private function run_race() {
+        if ($this->race !== null) {
+            $race       = $this->race;
+            $this->race = null;
+            $race();
+        }
+    }
+}
+
+$GLOBALS['wpdb'] = new Paylink_Test_Wpdb();

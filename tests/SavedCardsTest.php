@@ -783,7 +783,7 @@ class SavedCardsTest extends GatewayTestCase {
      */
     public function test_a_return_with_the_order_lock_held_makes_no_call() {
         $order = $this->waiting_order();
-        $GLOBALS['paylink_test']['transients']['paylink_lock_7'] = time();
+        $GLOBALS['paylink_test']['options']['paylink_lock_7'] = (time() + 60) . ':held';
 
         $redirect = $this->run_card_return($this->card_gateway());
 
@@ -791,11 +791,11 @@ class SavedCardsTest extends GatewayTestCase {
         $this->assertSame($order->get_checkout_order_received_url(), $redirect);
         $this->assertNotSame('', $order->get_meta(WC_Gateway_Paylink::META_CARD_AUTH));
 
-        unset($GLOBALS['paylink_test']['transients']['paylink_lock_7']);
+        unset($GLOBALS['paylink_test']['options']['paylink_lock_7']);
         $this->queue(200, array('success' => true, 'data' => array('invoice_id' => 321, 'paid_status' => 'PAID')));
         $this->run_card_return($this->card_gateway());
 
-        $this->assertArrayNotHasKey('paylink_lock_7', $GLOBALS['paylink_test']['transients']);
+        $this->assertArrayNotHasKey('paylink_lock_7', $GLOBALS['paylink_test']['options']);
     }
 
     /**

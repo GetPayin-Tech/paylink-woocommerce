@@ -825,21 +825,20 @@ trait Paylink_Saved_Cards {
             return;
         }
 
-        $lock_key = 'paylink_lock_' . (int) $order->get_id();
+        $lock_key   = 'paylink_lock_' . (int) $order->get_id();
+        $lock_token = Paylink_Lock::acquire($lock_key, self::PROCESS_LOCK_TTL);
 
-        if (get_transient($lock_key)) {
+        if ($lock_token === '') {
             $this->log(sprintf('Concurrent saved card return for order #%d ignored (lock held).', $order->get_id()), 'warning');
             wc_add_notice(__('We are confirming your payment with the bank. Please do not pay again: your order will update as soon as it is confirmed.', 'paylink-woocommerce'), 'notice');
             $this->redirect_after_return($order, true);
             return;
         }
 
-        set_transient($lock_key, time(), self::PROCESS_LOCK_TTL);
-
         try {
             $outcome = $this->complete_card_return($order, $auth);
         } finally {
-            delete_transient($lock_key);
+            Paylink_Lock::release($lock_key, $lock_token);
         }
 
         $this->redirect_after_return($order, $outcome['thank_you'], $outcome['payment_page']);

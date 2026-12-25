@@ -37,9 +37,10 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const API_ENDPOINT_TEST     = 'https://pay.getpayin.com';
     const LOG_SOURCE            = 'paylink';
     /**
-     * Seconds a checkout lock holds, so a double click cannot create two invoices.
+     * Seconds a checkout or card return lock holds if it is never released. It is twice the 30
+     * second request timeout, so a request that waits the full timeout still holds its lock.
      */
-    const PROCESS_LOCK_TTL      = 30;
+    const PROCESS_LOCK_TTL      = 60;
     const SUPPORT_EMAIL         = 'support@getpayin.com';
     const LOGIN_URL             = 'https://pay.getpayin.com/login';
     const RETURN_ROUTE          = 'paylink_return';
@@ -1466,12 +1467,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         }
 
         // Short-lived lock prevents a fast double-click from creating two GetPayIn invoices.
-        $lock_key = 'paylink_lock_' . (int) $order_id;
-        if (get_transient($lock_key)) {
+        $lock_key   = 'paylink_lock_' . (int) $order_id;
+        $lock_token = Paylink_Lock::acquire($lock_key, self::PROCESS_LOCK_TTL);
+        if ($lock_token === '') {
             $this->log(sprintf('Concurrent process_payment ignored for order #%d (lock held).', $order_id), 'warning');
             return $this->payment_failure(__('A payment is already being processed for this order. Please wait a moment.', 'paylink-woocommerce'));
         }
-        set_transient($lock_key, time(), self::PROCESS_LOCK_TTL);
 
         try {
             if ($saved_token !== null) {
@@ -1546,7 +1547,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 wp_strip_all_tags($message)
             ));
         } finally {
-            delete_transient($lock_key);
+            Paylink_Lock::release($lock_key, $lock_token);
         }
     }
 

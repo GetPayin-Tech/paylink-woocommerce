@@ -170,6 +170,8 @@ function paylink_init_gateway() {
 
     require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-signature.php';
     require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-api.php';
+    require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-options.php';
+    require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-lock.php';
     require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-site.php';
     require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-customers.php';
     require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-money.php';
