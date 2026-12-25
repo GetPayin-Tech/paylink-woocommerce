@@ -48,7 +48,7 @@ class Paylink_Site {
         $made = strtolower(wp_generate_password(8, false, false));
 
         if (!Paylink_Options::add_once(self::OPTION, $made, 'yes') && $id !== '') {
-            Paylink_Options::swap(self::OPTION, $id, $made);
+            Paylink_Options::swap(self::OPTION, $id, $made, 'yes');
         }
 
         $kept = (string) get_option(self::OPTION, '');

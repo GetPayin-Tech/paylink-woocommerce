@@ -38,7 +38,7 @@ class Paylink_Options {
             $autoload === 'yes' ? 'yes' : 'no'
         ));
 
-        self::forget($name);
+        self::forget($name, $autoload);
 
         return $written === 1;
     }
@@ -64,9 +64,10 @@ class Paylink_Options {
      * @param string $name     Option name.
      * @param string $expected Value the caller read.
      * @param string $value    New value.
+     * @param string $autoload 'yes' or 'no': whether the row is autoloaded.
      * @return bool True when this call changed the row.
      */
-    public static function swap($name, $expected, $value) {
+    public static function swap($name, $expected, $value, $autoload = 'no') {
         global $wpdb;
 
         $changed = $wpdb->query($wpdb->prepare(
@@ -76,7 +77,7 @@ class Paylink_Options {
             $expected
         ));
 
-        self::forget($name);
+        self::forget($name, $autoload);
 
         return $changed === 1;
     }
@@ -84,11 +85,12 @@ class Paylink_Options {
     /**
      * Delete an option only while it holds the given value.
      *
-     * @param string $name  Option name.
-     * @param string $value Value the caller wrote.
+     * @param string $name     Option name.
+     * @param string $value    Value the caller wrote.
+     * @param string $autoload 'yes' or 'no': whether the row is autoloaded.
      * @return bool True when this call deleted the row.
      */
-    public static function delete_if($name, $value) {
+    public static function delete_if($name, $value, $autoload = 'no') {
         global $wpdb;
 
         $deleted = $wpdb->query($wpdb->prepare(
@@ -97,20 +99,28 @@ class Paylink_Options {
             $value
         ));
 
-        self::forget($name);
+        self::forget($name, $autoload);
 
         return $deleted === 1;
     }
 
     /**
-     * Drop the cached copies of an option, so a read after a direct write sees the row.
+     * Drop the cached copies of an option, so a read after a direct write sees the row. The
+     * `alloptions` cache holds only autoloaded rows, so it is dropped only for one of those: a
+     * row that is not autoloaded, such as a lock, must not make every request read the whole
+     * options table again.
      *
-     * @param string $name Option name.
+     * @param string $name     Option name.
+     * @param string $autoload 'yes' or 'no': whether the row is autoloaded.
      * @return void
      */
-    private static function forget($name) {
+    private static function forget($name, $autoload) {
         wp_cache_delete($name, 'options');
-        wp_cache_delete('alloptions', 'options');
+
+        if ($autoload === 'yes') {
+            wp_cache_delete('alloptions', 'options');
+        }
+
         wp_cache_delete('notoptions', 'options');
     }
 }

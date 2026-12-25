@@ -36,6 +36,7 @@ function paylink_test_reset() {
         'products'  => array(),
         'attachments' => array(),
         'transients' => array(),
+        'cache_deletes' => array(),
         'options'   => array(),
     );
 }
@@ -460,13 +461,16 @@ class WC_Order_Item_Product {
 }
 
 /**
- * Drop cached copies of an option. The tests keep options in one array, so there is no cache.
+ * Drop cached copies of an option. The tests keep options in one array, so there is no cache; the
+ * keys asked for are recorded.
  *
  * @param string $key   Cache key.
  * @param string $group Cache group.
  * @return bool
  */
 function wp_cache_delete($key, $group = '') {
+    $GLOBALS['paylink_test']['cache_deletes'][] = $group . ':' . $key;
+
     return true;
 }
 
