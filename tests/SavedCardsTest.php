@@ -909,4 +909,40 @@ class SavedCardsTest extends GatewayTestCase {
 
         $this->assertSame('failed', $order->get_status());
     }
+
+    /**
+     * A rate limit, a timeout or a conflict on a repeat says nothing about the card: the attempt
+     * stays open, and the next repeat goes out under the same key.
+     *
+     * @dataProvider unknown_statuses
+     * @param int $status HTTP status of the answer to the repeat.
+     */
+    public function test_a_non_decline_answer_to_a_repeat_keeps_the_attempt_open($status) {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+
+        $this->queue($status, array('message' => 'Try again shortly.'));
+        $second = $gateway->process_payment(7);
+
+        $this->assertSame('failure', $second['result']);
+        $this->assertSame('1', $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
+        $this->assertSame('1', $order->get_meta(WC_Gateway_Paylink::META_CARD_ATTEMPT));
+
+        $this->queue(201, array('data' => array('invoice_id' => 902, 'paid_status' => 'PAID')));
+        $third   = $gateway->process_payment(7);
+        $charges = $this->charges();
+
+        $this->assertSame('success', $third['result']);
+        $this->assertCount(3, $charges);
+        $this->assertSame($charges[0]['args']['headers']['Idempotency-Key'], $charges[2]['args']['headers']['Idempotency-Key']);
+    }
+
+    /**
+     * Statuses that leave the outcome of a charge unknown.
+     *
+     * @return array
+     */
+    public function unknown_statuses() {
+        return array('rate limit' => array(429), 'timeout' => array(408), 'conflict' => array(409));
+    }
 }

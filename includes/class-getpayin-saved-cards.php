@@ -360,8 +360,9 @@ trait Paylink_Saved_Cards {
      *
      * A 422 under `idempotency_key`, or one that says the charge was already submitted under the
      * same key, means GetPayIn already has a charge under this key (possibly paid), and a
-     * missing answer or a server error leaves it unknown whether the card was charged. None of
-     * them is a decline: the order is left as it is and the attempt stays open. When the answer
+     * missing answer, a server error, a timeout (408), a conflict (409) or a rate limit (429)
+     * leaves it unknown whether the card was charged. None of them is a decline: the order is
+     * left as it is and the attempt stays open. When the answer
      * names the invoice, it is kept and asked about with a status check: PAID completes the
      * order, a failed or reversed invoice closes the attempt, anything else keeps waiting. (The
      * "already submitted" answer of GetPayIn carries no invoice today, so it usually keeps
@@ -379,7 +380,7 @@ trait Paylink_Saved_Cards {
         $errors  = isset($result['errors']) && is_array($result['errors']) ? $result['errors'] : array();
         $message = isset($result['error']) && is_string($result['error']) ? $result['error'] : '';
 
-        if ($status === 0 || $status >= 500 || isset($errors['idempotency_key']) || stripos($message, 'idempotency') !== false) {
+        if ($status === 0 || $status >= 500 || in_array($status, array(408, 409, 429), true) || isset($errors['idempotency_key']) || stripos($message, 'idempotency') !== false || stripos($message, 'already submitted') !== false) {
             $this->log(sprintf('Saved card charge for order #%d has an unknown outcome (HTTP %d): %s', $order->get_id(), $status, $message), 'warning');
 
             if (isset($errors['idempotency_key'])) {
