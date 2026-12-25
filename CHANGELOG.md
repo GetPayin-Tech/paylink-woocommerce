@@ -91,7 +91,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   waiting for payment (cancelled, for example) or after another payment method was opened
   on the order, and leaves a note instead. When the bank asks for a security check it
   cannot be done in the background: the attempt is closed with a note, and the shopper
-  must pay again. The plugin sends the shopper to the bank's
+  must pay again. When the shopper starts paying a newer order by any method, the background
+  send on their other open orders is stopped and each gets a note. The plugin sends the shopper to the bank's
   confirmation page when it is asked for, and finishes the charge on return; a second
   return that arrives while one is finishing it is sent on without finishing it again.
   Deleting a saved card in My account revokes it at GetPayIn. Needs the Capture payment action, and the webhook URL

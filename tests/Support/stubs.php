@@ -229,6 +229,18 @@ function wc_get_orders($args) {
     $found = array();
 
     foreach ($GLOBALS['paylink_test']['orders'] as $order) {
+        if (isset($args['customer_id']) && (int) $args['customer_id'] !== (int) $order->get_customer_id()) {
+            continue;
+        }
+        if (isset($args['payment_method']) && $args['payment_method'] !== $order->get_payment_method()) {
+            continue;
+        }
+        if (isset($args['status']) && !in_array($order->get_status(), (array) $args['status'], true)) {
+            continue;
+        }
+        if (isset($args['exclude']) && in_array($order->get_id(), array_map('intval', (array) $args['exclude']), true)) {
+            continue;
+        }
         if (isset($args['meta_key'])) {
             $values = array_map('strval', $order->meta_values($args['meta_key']));
             if (!in_array((string) $args['meta_value'], $values, true)) {

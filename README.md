@@ -274,6 +274,7 @@ can run up to about 2.5 hours after checkout while WP-Cron runs on time, and lat
 quiet store, where WP-Cron runs only when a page is visited. It never runs for an order that is no
 longer waiting for payment (a cancelled order, for example) or after another payment
 method was opened on the order: a note on the order asks you to check GetPayIn instead.
+Paying a newer order (after a cart change, for example) by any method stops it on the customer's other open orders, with a note on each.
 If the bank asks for a security check during a background send, the attempt is closed
 with a note and the shopper must pay again. A repeat refused before GetPayIn looks at the
 key (a 422 with a list of errors, a 401, 403 or 404) leaves the attempt open; only a bank

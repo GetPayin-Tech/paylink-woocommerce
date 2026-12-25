@@ -299,6 +299,53 @@ trait Paylink_Saved_Cards {
     }
 
     /**
+     * Stop the background resend of the same customer's other orders once a payment starts on
+     * this one.
+     *
+     * WooCommerce reuses the order awaiting payment only when the cart is unchanged, so a
+     * shopper who changes the cart after a lost saved-card answer gets a new order while the
+     * earlier order stays Pending with its open attempt and its background resend. Whatever way
+     * the new order is paid, the resend on the earlier one could still charge the saved card, so
+     * each such order is marked superseded (the resend then skips it) and gets a note asking the
+     * merchant to check GetPayIn before taking another payment. The lookup is limited to this
+     * customer's pending or failed orders of this gateway that have an open attempt, and is not
+     * run for a guest, because saved cards need a login.
+     *
+     * @param WC_Order $order Order a payment is starting on.
+     * @return void
+     */
+    private function supersede_other_open_card_attempts($order) {
+        $customer_id = (int) $order->get_customer_id();
+        if ($customer_id <= 0) {
+            return;
+        }
+
+        $others = wc_get_orders(array(
+            'limit'          => self::CARD_SUPERSEDE_LIMIT,
+            'customer_id'    => $customer_id,
+            'payment_method' => $this->id,
+            'status'         => array('pending', 'failed'),
+            'exclude'        => array($order->get_id()),
+            'meta_key'       => self::META_CARD_OPEN,
+            'meta_value'     => '1',
+        ));
+
+        foreach ((array) $others as $other) {
+            if ((string) $other->get_meta(self::META_CARD_SUPERSEDED) === '1') {
+                continue;
+            }
+
+            $other->update_meta_data(self::META_CARD_SUPERSEDED, '1');
+            $other->add_order_note(sprintf(
+                /* translators: %d: order number the shopper is paying now */
+                __('The shopper started paying order #%d, so the saved card charge on this order will not be sent again in the background. Look at this order in GetPayIn before taking another payment.', 'paylink-woocommerce'),
+                $order->get_id()
+            ));
+            $other->save();
+        }
+    }
+
+    /**
      * Close the open saved-card attempt of an order and move to the next attempt number, so the
      * next charge goes out under a new Idempotency-Key, and forget the request kept for it.
      * Called only when GetPayIn definitely refused the charge or reported the order failed.

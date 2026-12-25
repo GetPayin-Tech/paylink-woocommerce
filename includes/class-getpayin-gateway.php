@@ -54,6 +54,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const META_CARD_REQUEST     = '_paylink_card_request';
     const META_CARD_RESENDS     = '_paylink_card_resends';
     const META_CARD_SUPERSEDED  = '_paylink_card_superseded';
+    const CARD_SUPERSEDE_LIMIT  = 10;
     const CARD_RESEND_HOOK      = 'paylink_resend_card_charge';
     /**
      * Seconds before the first background resend of a card charge; it doubles each time.
@@ -1455,6 +1456,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         if (is_array($subscription_result)) {
             return $subscription_result;
         }
+
+        $this->supersede_other_open_card_attempts($order);
 
         $saved_token = $this->posted_saved_token($order);
         if ($saved_token === null) {

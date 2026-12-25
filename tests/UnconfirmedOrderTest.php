@@ -150,6 +150,56 @@ class UnconfirmedOrderTest extends GatewayTestCase {
     }
 
     /**
+     * A new order for the same customer, such as one made after a cart change, supersedes the
+     * open attempt on the earlier order whatever way it is paid, so the background resend on
+     * the earlier order sends nothing and leaves a note.
+     */
+    public function test_a_newer_order_of_the_customer_stops_the_background_resend() {
+        list($old, $gateway) = $this->lost_answer();
+        $new                 = $this->order_of_user(8);
+
+        $_POST['wc-paylink-payment-token'] = 'new';
+        $this->queue(200, array('data' => array('checkout_url' => 'https://pay.example.test/c/2', 'invoice_id' => 56, 'expires_at' => '2099-01-01 00:00:00')));
+        $gateway->process_payment(8);
+
+        $_POST['wc-paylink-payment-token'] = '3';
+        $this->queue(200, array('data' => array('reference_id' => 'ref-8')));
+        $this->queue(201, array('data' => array('invoice_id' => 901, 'paid_status' => 'PAID')));
+        $gateway->process_payment(8);
+
+        $before = count($this->charges());
+        $this->queue(201, array('data' => array('invoice_id' => 900, 'paid_status' => 'PAID')));
+        $gateway->run_card_resend(7);
+
+        $this->assertSame('1', (string) $old->get_meta(WC_Gateway_Paylink::META_CARD_SUPERSEDED));
+        $this->assertCount($before, $this->charges());
+        $this->assertSame('pending', $old->get_status());
+        $this->assertTrue($old->has_note('Look at this order in GetPayIn'));
+        $this->assertTrue($old->has_note('opened another way to pay'));
+        $this->assertSame('', (string) $new->get_meta(WC_Gateway_Paylink::META_CARD_SUPERSEDED));
+    }
+
+    /**
+     * Another customer's open attempt is left alone when a customer starts paying a new order.
+     */
+    public function test_another_customers_open_attempt_is_untouched() {
+        list($old, $gateway) = $this->lost_answer();
+        $other               = new WC_Order(9);
+        $other->customer_id  = 43;
+        $GLOBALS['paylink_test']['orders'][] = $other;
+        $other->update_meta_data(WC_Gateway_Paylink::META_CARD_OPEN, '1');
+
+        $this->order_of_user(8);
+        $_POST['wc-paylink-payment-token'] = 'new';
+        $this->queue(200, array('data' => array('checkout_url' => 'https://pay.example.test/c/2', 'invoice_id' => 56, 'expires_at' => '2099-01-01 00:00:00')));
+        $gateway->process_payment(8);
+
+        $this->assertSame('1', (string) $old->get_meta(WC_Gateway_Paylink::META_CARD_SUPERSEDED));
+        $this->assertSame('', (string) $other->get_meta(WC_Gateway_Paylink::META_CARD_SUPERSEDED));
+        $this->assertFalse($other->has_note('Look at this order in GetPayIn'));
+    }
+
+    /**
      * The background resend completes a Pending order when GetPayIn answers paid.
      */
     public function test_the_background_resend_completes_the_pending_order() {
