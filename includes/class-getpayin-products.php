@@ -229,10 +229,10 @@ class Paylink_Products {
      * @return string
      */
     private function name($product, $item) {
-        $name = trim(wp_strip_all_tags((string) $product->get_name()));
+        $name = Paylink_Signature::trim(wp_strip_all_tags((string) $product->get_name()));
 
         if ($name === '') {
-            $name = trim(wp_strip_all_tags((string) $item->get_name()));
+            $name = Paylink_Signature::trim(wp_strip_all_tags((string) $item->get_name()));
         }
 
         if ($name === '') {

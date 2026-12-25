@@ -486,4 +486,18 @@ class ProductSyncTest extends GatewayTestCase {
 
         $this->assertSame(array('address', 'city', 'country', 'currency', 'customer_id', 'items'), array_keys($fields['signed']));
     }
+
+    /**
+     * A name that ends in an invisible character is trimmed as the server trims it, so the live
+     * product matches and nothing is patched at every checkout.
+     */
+    public function test_a_name_ending_in_an_invisible_character_matches_the_live_product() {
+        update_post_meta(15, $this->meta_key(), array('id' => 'prod_a', 'fields' => array('name' => 'Coffee beans', 'price' => '10000', 'currency' => 'EGP', 'images' => array())));
+        $this->queue(200, array('data' => $this->record('prod_a', 10000, 15)));
+
+        $order = $this->order_with(array(array(new WC_Product(15, "Coffee beans\u{200B}"), 1, '100.00')));
+        $this->call($this->product_gateway(), 'build_checkout_fields', array($order));
+
+        $this->assertSame(array('GET /api/v2/integration/products/prod_a'), $this->calls());
+    }
 }
