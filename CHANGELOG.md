@@ -77,7 +77,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `invoice.authorized` for an invoice that was released or reversed, or for a cancelled
   order, is ignored. For a cancelled order whose invoice was not released, an order note
   says the funds may still be held.
-- **A payment GetPayIn is still confirming is no longer reported as failed.** When the
+- **Subscription changes now need a webhook verified by `signature_v2`.**
+- **A payment GetPayIn is still confirming is not reported as failed.** When the
   bank's answer is lost, GetPayIn holds the payment and sends the shopper back with an
   unpaid result, the same as a decline. The plugin now asks GetPayIn for the invoice
   status, whatever language the message is in: a payment that turns out paid completes

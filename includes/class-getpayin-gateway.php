@@ -2442,14 +2442,17 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         // Subscription lifecycle events bill a fresh invoice id per cycle that maps to
         // no local order; hand them to the subscriptions layer, which correlates by
         // mandate id instead. Returns true when it has handled the event.
-        if (isset($payload['mandate_id']) && (string) $payload['mandate_id'] !== '') {
+        $verified = isset($normalized['raw']) && is_array($normalized['raw']) ? $normalized['raw'] : array();
+
+        if (isset($verified['mandate_id']) && (string) $verified['mandate_id'] !== '') {
             /**
              * @param bool  $handled    Whether the subscriptions layer handled the event.
-             * @param array $payload    Raw verified webhook payload.
+             * @param array $payload    Verified webhook payload. A webhook that only the old
+             *                          `signature` vouches for carries its core fields alone.
              * @param array $normalized Normalised invoice_id/status view.
              * @param self  $gateway    Gateway instance.
              */
-            $handled = apply_filters('paylink_handle_subscription_webhook', false, $payload, $normalized, $this);
+            $handled = apply_filters('paylink_handle_subscription_webhook', false, $verified, $normalized, $this);
             if ($handled) {
                 status_header(200);
                 exit;

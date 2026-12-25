@@ -167,7 +167,9 @@ class Paylink_Subscriptions {
     }
 
     /**
-     * Handle a verified `subscription.*` webhook. A message that carries a mandate id but names
+     * Handle a verified `subscription.*` webhook. The event is read from the normalized view,
+     * where it is set only when `signature_v2` verified it: a webhook that only the old
+     * `signature` vouches for names no event, so nothing is done for it here. A message that carries a mandate id but names
      * no subscription (an installment plan opened at checkout, with its `installment.*` and
      * `invoice.*` events) is left to the order flow, which finds the order by its invoice.
      *
@@ -181,9 +183,9 @@ class Paylink_Subscriptions {
         $this->gateway = $gateway;
 
         $mandate_id = isset($payload['mandate_id']) ? (string) $payload['mandate_id'] : '';
-        $event      = isset($payload['event']) ? (string) $payload['event'] : '';
+        $event      = isset($normalized['event']) ? (string) $normalized['event'] : '';
 
-        if ($mandate_id === '') {
+        if ($mandate_id === '' || $event === '') {
             return $handled;
         }
 
