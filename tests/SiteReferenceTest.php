@@ -50,4 +50,30 @@ class SiteReferenceTest extends TestCase {
 
         $this->assertNotSame($one, $two);
     }
+
+    /**
+     * A request that makes its id after another request already saved one uses the saved id
+     * and does not overwrite it.
+     */
+    public function test_a_second_first_request_uses_the_id_the_first_saved() {
+        $GLOBALS['wpdb']->race = function () {
+            $GLOBALS['paylink_test']['options'][Paylink_Site::OPTION] = 'abcd1234';
+        };
+
+        $this->assertSame('wc_abcd1234', Paylink_Site::prefix());
+        $this->assertSame('abcd1234', $GLOBALS['paylink_test']['options'][Paylink_Site::OPTION]);
+        $this->assertSame('wc_abcd1234', Paylink_Site::prefix());
+    }
+
+    /**
+     * An id that is not eight lowercase letters or digits is replaced by a new one.
+     */
+    public function test_a_malformed_stored_id_is_replaced() {
+        $GLOBALS['paylink_test']['options'][Paylink_Site::OPTION] = 'BAD';
+
+        $first = Paylink_Site::prefix();
+
+        $this->assertMatchesRegularExpression('/^wc_[a-z0-9]{8}$/', $first);
+        $this->assertSame($first, Paylink_Site::prefix());
+    }
 }

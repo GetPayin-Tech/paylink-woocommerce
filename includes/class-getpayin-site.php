@@ -31,8 +31,10 @@ class Paylink_Site {
     }
 
     /**
-     * The id of this store: eight lowercase letters and digits, made on first use. When two
-     * requests make one at the same time, the first one saved wins and both use it.
+     * The id of this store: eight lowercase letters and digits, made on first use. The option is
+     * written with an insert that does nothing when a row exists, and the id is read again
+     * afterward, so when two requests make one at the same time the first one saved wins and
+     * both use it. A stored value that is not an id is replaced only while it is unchanged.
      *
      * @return string
      */
@@ -45,8 +47,12 @@ class Paylink_Site {
 
         $made = strtolower(wp_generate_password(8, false, false));
 
-        add_option(self::OPTION, $made, '', 'yes');
+        if (!Paylink_Options::add_once(self::OPTION, $made, 'yes') && $id !== '') {
+            Paylink_Options::swap(self::OPTION, $id, $made);
+        }
 
-        return (string) get_option(self::OPTION, $made);
+        $kept = (string) get_option(self::OPTION, '');
+
+        return preg_match('/^[a-z0-9]{8}$/', $kept) ? $kept : $made;
     }
 }
