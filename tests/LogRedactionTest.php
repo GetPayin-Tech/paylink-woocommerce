@@ -119,4 +119,21 @@ class LogRedactionTest extends GatewayTestCase {
         }
         $this->assertStringContainsString('paid_status', $logged);
     }
+
+    /**
+     * A URL in a logged answer keeps its path and other parameters, and its `state` value is masked.
+     */
+    public function test_a_state_in_a_url_is_masked_in_the_log() {
+        $data = array('invoice_id' => 77, 'return_link' => 'https://shop.example.test/return?order=5&state=SECRETSTATEVALUE&x=1');
+
+        $GLOBALS['paylink_test']['http_next'][] = array('code' => 200, 'body' => json_encode(array('success' => true, 'data' => $data)));
+
+        $logged = $this->logged(static function ($api) {
+            $api->check_status('77');
+        });
+
+        $this->assertStringNotContainsString('SECRETSTATEVALUE', $logged);
+        $this->assertStringContainsString('state=SECR', $logged);
+        $this->assertStringContainsString('order=5', $logged);
+    }
 }
