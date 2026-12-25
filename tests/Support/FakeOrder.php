@@ -168,6 +168,10 @@ class WC_Order {
         return $this->billing['country'];
     }
 
+    public function get_refunds() {
+        return $this->refunds;
+    }
+
     public function get_payment_method() {
         return $this->method;
     }

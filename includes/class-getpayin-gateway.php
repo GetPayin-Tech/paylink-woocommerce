@@ -24,6 +24,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const META_MANDATE_STATUS   = '_paylink_mandate_status';
     const META_EXTERNAL_REF     = '_paylink_external_reference';
     const META_AUTHORIZED       = '_paylink_authorized_invoice';
+    const META_OWN_REFUNDS      = '_paylink_own_refunds';
+    const META_REFUND_EVENTS    = '_paylink_refund_events';
     const META_RETURN_STATE     = '_paylink_return_state';
     const META_STATE_PREFIX     = '_paylink_return_state_';
     const API_ENDPOINT_LIVE     = 'https://pay.getpayin.com';
@@ -31,7 +33,6 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const LOG_SOURCE            = 'paylink';
     const PROCESS_LOCK_TTL      = 30; // seconds — prevents double-clicks creating two invoices.
     const SUPPORT_EMAIL         = 'support@getpayin.com';
-    const REFUND_EMAIL          = 'click2shop@aaib.com';
     const LOGIN_URL             = 'https://pay.getpayin.com/login';
     const RETURN_ROUTE          = 'paylink_return';
     const WEBHOOK_ROUTE         = 'paylink_webhook';
@@ -134,6 +135,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
         $this->supports = array(
             'products',
+            'refunds',
         );
 
         if (class_exists('Paylink_Subscriptions') && Paylink_Subscriptions::is_available()) {
@@ -1141,8 +1143,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * Render the refund-info panel: refunds are not handled inside WooCommerce
-     * for this gateway — admins must email a dedicated address.
+     * Render the refund-info panel: refunds are issued from the order screen, in full or in
+     * part, and GetPayIn returns the money to the shopper's card.
      *
      * @param string $key  Field key.
      * @param array  $data Field config.
@@ -1165,33 +1167,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                     <div class="paylink-refund-body">
                         <h3 class="paylink-refund-title"><?php esc_html_e('How to issue a refund', 'paylink-woocommerce'); ?></h3>
                         <p class="paylink-refund-text">
-                            <?php
-                            printf(
-                                /* translators: %s: refund email address (rendered as a mailto link) */
-                                wp_kses(
-                                    __('Refunds are processed manually by AAIB. To request a refund, email <a href="mailto:%1$s">%1$s</a> with the order number and the GetPayIn invoice ID (visible on the order edit screen).', 'paylink-woocommerce'),
-                                    array('a' => array('href' => array()))
-                                ),
-                                esc_html(self::REFUND_EMAIL)
-                            );
-                            ?>
+                            <?php esc_html_e('Open the order and use the Refund button, in full or for part of the amount. The plugin asks GetPayIn to return the money to the shopper’s card and records the refund on the order. A refund made from your GetPayIn dashboard is recorded on the order too.', 'paylink-woocommerce'); ?>
                         </p>
-                        <div class="paylink-refund-actions">
-                            <a href="mailto:<?php echo esc_attr(self::REFUND_EMAIL); ?>" class="button button-primary">
-                                <span class="dashicons dashicons-email" aria-hidden="true"></span>
-                                <?php
-                                printf(
-                                    /* translators: %s: refund email */
-                                    esc_html__('Email %s', 'paylink-woocommerce'),
-                                    esc_html(self::REFUND_EMAIL)
-                                );
-                                ?>
-                            </a>
-                            <button type="button" class="button paylink-copy-btn" data-paylink-copy="<?php echo esc_attr(self::REFUND_EMAIL); ?>">
-                                <span class="dashicons dashicons-admin-page" aria-hidden="true"></span>
-                                <span class="paylink-copy-label"><?php esc_html_e('Copy email', 'paylink-woocommerce'); ?></span>
-                            </button>
-                        </div>
                     </div>
                 </div>
             </td>
@@ -1875,6 +1852,144 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
+     * Two decimals, the form GetPayIn reads a refund amount in: major units, so 10.5 is ten
+     * and a half pounds and is sent as "10.50", never as minor units.
+     *
+     * @param mixed $amount Amount in major units.
+     * @return string
+     */
+    private function refund_amount_string($amount) {
+        return number_format(round((float) $amount, 2), 2, '.', '');
+    }
+
+    /**
+     * Refund an order through GetPayIn, in full or in part (WooCommerce calls this from the
+     * order's Refund button). The amount is sent in the order currency, in major units. The
+     * request carries an Idempotency-Key made from the order, the amount and the refunds the order
+     * already has, so a retry of the same refund is not taken twice while a second partial refund
+     * of the same amount is. The refund is remembered, so the `invoice.refunded` webhook that
+     * follows is not recorded a second time.
+     *
+     * @param int        $order_id Order ID.
+     * @param float|null $amount   Amount to refund.
+     * @param string     $reason   Reason given by the merchant.
+     * @return bool|WP_Error
+     */
+    public function process_refund($order_id, $amount = null, $reason = '') {
+        $order = wc_get_order($order_id);
+
+        if (!$order) {
+            return new WP_Error('paylink_refund_failed', __('Order not found.', 'paylink-woocommerce'));
+        }
+
+        $invoice_id = (string) $order->get_transaction_id();
+        if ($invoice_id === '') {
+            $invoice_id = (string) $order->get_meta(self::META_INVOICE_ID);
+        }
+
+        if ($invoice_id === '' || !is_numeric($amount) || (float) $amount < 0.01) {
+            return new WP_Error('paylink_refund_failed', __('Enter a refund amount of at least 0.01 for an order paid with GetPayIn.', 'paylink-woocommerce'));
+        }
+
+        $formatted = $this->refund_amount_string($amount);
+        $key       = 'wc_refund_' . (int) $order_id . '_' . substr(hash('sha256', $invoice_id . '|' . $formatted . '|' . count($order->get_refunds())), 0, 16);
+        $result    = $this->api()->refund($invoice_id, $formatted, $key);
+
+        if (empty($result['ok'])) {
+            $error = isset($result['error']) ? $result['error'] : __('unknown error', 'paylink-woocommerce');
+            $this->log(sprintf('Refund of %s for order #%d failed: %s', $formatted, $order->get_id(), $error), 'error');
+
+            return new WP_Error('paylink_refund_failed', wp_strip_all_tags($error));
+        }
+
+        $order->add_meta_data(self::META_OWN_REFUNDS, $formatted, false);
+        $order->add_order_note(sprintf(
+            /* translators: 1: amount, 2: currency, 3: GetPayIn invoice ID */
+            __('GetPayIn refunded %1$s %2$s (invoice %3$s).', 'paylink-woocommerce'),
+            $formatted,
+            $order->get_currency(),
+            $invoice_id
+        ));
+        $order->save();
+
+        return true;
+    }
+
+    /**
+     * Record an `invoice.refunded` webhook on the order.
+     *
+     * Read only when the event was verified (`signature_v2`). A refund the plugin made itself was recorded by WooCommerce when it was asked for,
+     * so the first webhook of that amount is matched to it and nothing is added. Any other refund
+     * (made in the GetPayIn dashboard) is recorded as a WooCommerce refund. Two partial refunds
+     * carry the same signed fields, so a delivery is told from another by its trigger time and
+     * amount, and a redelivery of the same one is ignored.
+     *
+     * @param WC_Order $order   Order instance.
+     * @param array    $payload Verified, normalised webhook.
+     * @return void
+     */
+    private function record_refund_webhook($order, array $payload) {
+        $amount = $payload['refund_amount'];
+
+        if (!is_numeric($amount) || (float) $amount <= 0) {
+            $order->add_order_note(__('GetPayIn reported a refund without an amount. Reconcile it in WooCommerce if required.', 'paylink-woocommerce'));
+
+            return;
+        }
+
+        $amount   = $this->refund_amount_string($amount);
+        $delivery = $payload['event_triggered_at'] . '|' . $amount;
+
+        if (in_array($delivery, $this->meta_values($order, self::META_REFUND_EVENTS), true)) {
+            return;
+        }
+
+        $order->add_meta_data(self::META_REFUND_EVENTS, $delivery, false);
+
+        $own = $this->meta_values($order, self::META_OWN_REFUNDS);
+        $at  = array_search($amount, $own, true);
+
+        if ($at !== false) {
+            unset($own[$at]);
+            $order->delete_meta_data(self::META_OWN_REFUNDS);
+            foreach ($own as $remaining) {
+                $order->add_meta_data(self::META_OWN_REFUNDS, $remaining, false);
+            }
+            $order->save();
+
+            return;
+        }
+
+        $order->save();
+
+        if (!function_exists('wc_create_order_refund')) {
+            $order->add_order_note(sprintf(
+                /* translators: %s: refund amount */
+                __('GetPayIn reported a refund of %s. Reconcile it in WooCommerce if required.', 'paylink-woocommerce'),
+                $amount
+            ));
+
+            return;
+        }
+
+        $refund = wc_create_order_refund(array(
+            'order_id'       => $order->get_id(),
+            'amount'         => $amount,
+            'reason'         => __('Refunded in the GetPayIn dashboard.', 'paylink-woocommerce'),
+            'refund_payment' => false,
+        ));
+
+        if (is_wp_error($refund)) {
+            $order->add_order_note(sprintf(
+                /* translators: 1: refund amount, 2: error */
+                __('GetPayIn reported a refund of %1$s that could not be recorded: %2$s', 'paylink-woocommerce'),
+                $amount,
+                $refund->get_error_message()
+            ));
+        }
+    }
+
+    /**
      * Capture or release an authorized payment when the merchant acts on the order.
      *
      * With Payment action set to Authorize, the order waits on hold with the shopper's funds held
@@ -2314,6 +2429,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
         if (!$this->reference_matches($order, $payload['external_reference'])) {
             $this->log(sprintf('Webhook for invoice %s names another order (reference %s), so order #%d is left unchanged.', $invoice_id, $payload['external_reference'], $order->get_id()), 'error');
+            return;
+        }
+
+        if (isset($payload['event']) && $payload['event'] === 'invoice.refunded') {
+            $this->record_refund_webhook($order, $payload);
+
             return;
         }
 
@@ -2808,7 +2929,9 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
     /**
      * Read the fields of a callback the signature covers: `invoice_id`, `invoice_status`,
-     * `message`, `success` and, when present, `external_reference`. Any other name that carries a similar value (an alias for the
+     * `message`, `success` and, when present, `external_reference`. Two unsigned fields of a
+     * refund webhook (`refund_amount` and `event_triggered_at`) are passed along too, and are
+     * used only for a webhook whose event was verified by `signature_v2`. Any other name that carries a similar value (an alias for the
      * invoice or the status) is not covered by the signature, so it is never read: the order is
      * found and its status set from the signed fields only.
      *
@@ -2824,6 +2947,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             'signature'          => $this->get_array_value($data, array('signature')),
             'message'            => $this->get_array_value($data, array('message')),
             'external_reference' => $this->get_array_value($data, array('external_reference')),
+            'refund_amount'      => $this->get_array_value($data, array('refund_amount')),
+            'event_triggered_at' => $this->get_array_value($data, array('event_triggered_at')),
             'success'            => array_key_exists('success', $data) ? $this->bool_from_value($data['success']) : null,
             'raw'                => $data,
         );

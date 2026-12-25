@@ -30,6 +30,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   for the order total, and moving it to Cancelled releases the hold. A capture that
   GetPayIn refuses puts the order back on hold with a note.
 
+- **Refunds from the order screen.** The Refund button on an order now refunds through
+  GetPayIn, in full or for part of the amount, and records the refund on the order. The
+  refund-by-email instructions are gone. A refund made in the GetPayIn dashboard is
+  recorded on the order too, and a refund the plugin made itself is not recorded twice.
+
 ### Fixed
 
 - **An order paid by installment plan at checkout is updated.** Notifications of a plan

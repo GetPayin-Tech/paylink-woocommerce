@@ -44,6 +44,8 @@ class Paylink_Api {
     const OPERATION_SETTLE         = 'integration.settle';
     const REVERSE_ENDPOINT         = '/api/integration/reverse-authorization';
     const OPERATION_REVERSE        = 'integration.reverse-authorization';
+    const REFUND_ENDPOINT          = '/api/integration/refund';
+    const OPERATION_REFUND         = 'integration.refund';
 
     /**
      * Resolved API base URL (no trailing slash).
@@ -155,6 +157,25 @@ class Paylink_Api {
             self::SETTLE_ENDPOINT,
             self::OPERATION_SETTLE,
             array('invoice_id' => (string) $invoice_id, 'amount' => (string) $amount)
+        );
+    }
+
+    /**
+     * Refund a paid invoice, in full or in part (`/refund`). The amount is in the invoice
+     * currency, in major units, as a decimal string ("10.50" is ten and a half pounds); GetPayIn
+     * refuses less than 0.01 and more than is left to refund. The Idempotency-Key makes a repeat of the same request safe.
+     *
+     * @param string $invoice_id      GetPayIn invoice id.
+     * @param string $amount          Amount to refund, major units, for example "10.50".
+     * @param string $idempotency_key Idempotency-Key header value.
+     * @return array { @type bool $ok, @type array $data, @type string $message, @type string $error }
+     */
+    public function refund($invoice_id, $amount, $idempotency_key) {
+        return $this->post_signed(
+            self::REFUND_ENDPOINT,
+            self::OPERATION_REFUND,
+            array('invoice_id' => (string) $invoice_id, 'amount' => (string) $amount),
+            array('Idempotency-Key' => (string) $idempotency_key)
         );
     }
 

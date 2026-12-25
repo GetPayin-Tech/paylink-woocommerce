@@ -30,6 +30,7 @@ function paylink_test_reset() {
         'http'      => array(),
         'http_next' => array(),
         'filters'   => array(),
+        'refunds'   => array(),
     );
 }
 
@@ -128,7 +129,7 @@ function wp_strip_all_tags($text) {
 }
 
 function is_wp_error($thing) {
-    return false;
+    return $thing instanceof WP_Error;
 }
 
 function status_header($code) {
@@ -235,4 +236,30 @@ function wc_get_price_decimals() {
 
 function wc_format_decimal($amount, $decimals = 2) {
     return number_format((float) $amount, (int) $decimals, '.', '');
+}
+
+class WP_Error {
+    public $code;
+    public $message;
+
+    public function __construct($code = '', $message = '') {
+        $this->code    = $code;
+        $this->message = $message;
+    }
+
+    public function get_error_message() {
+        return $this->message;
+    }
+}
+
+/**
+ * Record a refund the plugin asks WooCommerce to create.
+ *
+ * @param array $args Refund arguments.
+ * @return object
+ */
+function wc_create_order_refund($args) {
+    $GLOBALS['paylink_test']['refunds'][] = $args;
+
+    return (object) $args;
 }
