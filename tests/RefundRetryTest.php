@@ -102,6 +102,7 @@ class RefundRetryTest extends GatewayTestCase {
 
         $this->assertInstanceOf('WP_Error', $result);
         $this->assertStringContainsString('already made in GetPayIn', $result->get_error_message());
+        $this->assertStringContainsString('GetPayIn dashboard', $result->get_error_message());
         $this->assertCount(1, $GLOBALS['paylink_test']['http']);
     }
 

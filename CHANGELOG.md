@@ -43,7 +43,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   refund instead of taking the money out again. The key is kept after any failed answer and
   forgotten after a success or a day. When the answer was lost but GetPayIn's notification
   of the refund arrives, the refund is recorded on the order with a note, and a retry of that
-  amount is then refused here instead of being sent. Until that notification arrives,
+  amount is then refused here instead of being sent; the message says a new refund of the
+  same amount can be made in the GetPayIn dashboard. Until that notification arrives,
   WooCommerce shows the refund as failed.
 
 - **A warning when webhooks cannot arrive.** GetPayIn delivers webhooks only to a public

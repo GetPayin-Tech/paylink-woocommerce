@@ -2100,7 +2100,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         if ($pending !== null && $pending[3] === 'booked') {
             $this->log(sprintf('Refund of %s for order #%d is not sent again: GetPayIn already reported it.', $formatted, $order->get_id()), 'warning');
 
-            return new WP_Error('paylink_refund_failed', __('This refund was already made in GetPayIn. It is recorded in the order, so it is not sent again.', 'paylink-woocommerce'));
+            return new WP_Error('paylink_refund_failed', __('This refund was already made in GetPayIn. It is recorded in the order, so it is not sent again. To refund the same amount again, make a new refund in the GetPayIn dashboard.', 'paylink-woocommerce'));
         }
 
         $key = $pending !== null ? $pending[1] : '';
