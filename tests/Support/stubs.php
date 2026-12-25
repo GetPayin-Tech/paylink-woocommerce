@@ -258,8 +258,26 @@ function wp_http_validate_url($url) {
     return (bool) filter_var($url, FILTER_VALIDATE_URL);
 }
 
+/**
+ * Behave like WordPress core: added values are not encoded and a trailing `=` is dropped.
+ */
+function add_query_arg($args, $url = null) {
+    if (!is_array($args)) {
+        $args = array($args => $url);
+        $url  = func_num_args() > 2 ? func_get_arg(2) : '';
+    }
+
+    $pairs = array();
+
+    foreach ($args as $name => $value) {
+        $pairs[] = $name . '=' . $value;
+    }
+
+    $query = preg_replace('#=(&|$)#', '$1', implode('&', $pairs));
+
     return $url . (strpos($url, '?') === false ? '?' : '&') . $query;
 }
+
 function wc_get_price_decimals() {
     return 2;
 }

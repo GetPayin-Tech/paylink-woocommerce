@@ -67,6 +67,32 @@ class CustomerEndpointsTest extends TestCase {
     }
 
     /**
+     * The signature keeps its `+`, `/` and trailing `=` through the built URL and `parse_str`.
+     */
+    public function test_a_signature_with_plus_slash_and_padding_survives_the_query_string() {
+        $this->api()->find_customers('wc_user_42');
+
+        $url   = $GLOBALS['paylink_test']['http'][0]['url'];
+        $query = $this->query($url);
+
+        $this->assertStringNotContainsString('+yGi', $url);
+        $this->assertStringEndsNotWith('=', $url);
+        $this->assertSame('+yGi/77Rsm1OhOZek+lC2USCxIs0wDCL9Hdia8jvdoQ=', $query['signature_v2']);
+    }
+
+    /**
+     * The mandate status query carries its signature the same way.
+     */
+    public function test_the_mandate_status_query_keeps_the_signature_intact() {
+        $this->api()->mandate_status('mnd_1');
+
+        $query    = $this->query($GLOBALS['paylink_test']['http'][0]['url']);
+        $expected = Paylink_Signature::v2('request', array('mandate' => 'mnd_1'), self::KEY, 'integration.v2.recurring.status');
+
+        $this->assertSame($expected, $query['signature_v2']);
+    }
+
+    /**
      * The create is a JSON POST signed over every field sent, with the Idempotency-Key header.
      */
     public function test_customers_store_signs_every_field_and_carries_the_key() {

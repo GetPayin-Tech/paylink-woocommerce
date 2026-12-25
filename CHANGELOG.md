@@ -68,6 +68,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **Customer, product and mandate lookups are signed correctly.** The query string of
+  these requests is now percent-encoded, so the signature keeps its `+`, `/` and trailing
+  `=` instead of being altered on the way.
 - **An order paid by installment plan at checkout is updated.** Notifications of a plan
   carry a mandate id, and with WooCommerce Subscriptions active they still reach the
   order: it is held while the plan

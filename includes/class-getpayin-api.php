@@ -461,7 +461,7 @@ class Paylink_Api {
         $auth = array('token' => $this->public_token, 'signature_v2' => $signature['signature_v2']);
 
         if ($method === 'GET' || $method === 'DELETE') {
-            $url = add_query_arg(array_merge($fields, $auth), $url);
+            $url = $this->url_with_query($url, array_merge($fields, $auth));
             $this->log(sprintf('%s %s query: %s', $method, $path, $this->redact_for_log($fields)));
         } else {
             $body                            = array_merge(Paylink_Signature::nest_fields($fields, $integers), $auth);
@@ -471,6 +471,26 @@ class Paylink_Api {
         }
 
         return $this->normalize_json_response(wp_remote_request($url, $args), $operation);
+    }
+
+    /**
+     * Append a query string with every key and value percent-encoded.
+     *
+     * WordPress `add_query_arg()` does not encode the values it adds and drops a trailing `=`,
+     * so a base64 signature would lose its padding and a `+` in it would be read as a space.
+     *
+     * @param string $url    URL without a query string.
+     * @param array  $params Query fields.
+     * @return string
+     */
+    private function url_with_query($url, array $params) {
+        $pairs = array();
+
+        foreach ($params as $name => $value) {
+            $pairs[] = rawurlencode((string) $name) . '=' . rawurlencode((string) $value);
+        }
+
+        return $url . (strpos($url, '?') === false ? '?' : '&') . implode('&', $pairs);
     }
 
     /**
@@ -512,12 +532,12 @@ class Paylink_Api {
      */
     public function mandate_status($uid) {
         $uid = (string) $uid;
-        $url = add_query_arg(
+        $url = $this->url_with_query(
+            $this->base_url . self::RECURRING_BASE_ENDPOINT . rawurlencode($uid),
             array_merge(
                 array('token' => $this->public_token),
                 $this->sign_uid($uid, 'status')
-            ),
-            $this->base_url . self::RECURRING_BASE_ENDPOINT . rawurlencode($uid)
+            )
         );
 
         $response = wp_remote_get($url, array(
