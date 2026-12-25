@@ -27,7 +27,7 @@ class CardTokenWebhookTest extends GatewayTestCase {
     }
 
     /**
-     * Each `card_token.` event that verifies is ignored, and an invoice event is not.
+     * Each `card_token.` event whose `signature_v2` verifies is ignored, and an invoice event is not.
      */
     public function test_a_verified_card_token_event_is_ignored() {
         $gateway = $this->gateway();

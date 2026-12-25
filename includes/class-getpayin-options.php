@@ -107,8 +107,8 @@ class Paylink_Options {
     /**
      * Drop the cached copies of an option, so a read after a direct write sees the row. The
      * `alloptions` cache holds only autoloaded rows, so it is dropped only for one of those: a
-     * row that is not autoloaded, such as a lock, must not make every request read the whole
-     * options table again.
+     * row that is not autoloaded, such as a lock, must not make every request reload the
+     * autoloaded rows again.
      *
      * @param string $name     Option name.
      * @param string $autoload 'yes' or 'no': whether the row is autoloaded.

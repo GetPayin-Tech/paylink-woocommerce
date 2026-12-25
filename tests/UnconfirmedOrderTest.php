@@ -7,7 +7,7 @@
 
 /**
  * WooCommerce resumes only a pending or failed order at checkout and never an on-hold one, so
- * an unconfirmed order that stays Pending gets the same order, key and kept request on a retry.
+ * an unconfirmed order stays Pending and a browser return sends the shopper back to its pay page.
  */
 class UnconfirmedOrderTest extends GatewayTestCase {
 
