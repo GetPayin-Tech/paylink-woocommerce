@@ -66,7 +66,7 @@ class ProductSyncTest extends GatewayTestCase {
      * @return array
      */
     private function record($id, $price, $wc_id, array $override = array()) {
-        return array_merge(array('id' => $id, 'name' => 'Coffee beans', 'price' => $price, 'currency' => 'EGP', 'images' => array(), 'external_reference' => 'wc_product_' . $wc_id), $override);
+        return array_merge(array('id' => $id, 'name' => 'Coffee beans', 'price' => $price, 'currency' => 'EGP', 'images' => array(), 'external_reference' => Paylink_Products::reference($wc_id)), $override);
     }
 
     /**
@@ -128,7 +128,7 @@ class ProductSyncTest extends GatewayTestCase {
 
         $this->assertSame(12345, $body['price']);
         $this->assertSame('EGP', $body['currency']);
-        $this->assertSame('wc_product_15', $body['external_reference']);
+        $this->assertSame(Paylink_Products::reference(15), $body['external_reference']);
         $this->assertSame(array('https://cdn.shop.test/a.png', 'https://cdn.shop.test/c.png'), $body['images']);
         $this->assertLessThanOrEqual(64, strlen($GLOBALS['paylink_test']['http'][1]['args']['headers']['Idempotency-Key']));
     }

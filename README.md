@@ -218,17 +218,22 @@ sends exactly what it sent before.
 ### Link orders to GetPayIn customers
 
 For a logged-in customer the plugin finds the matching customer in GetPayIn by a stable
-reference made from their WordPress user id (`wc_user_<id>`), or creates it, and sends
+reference made from their WordPress user id (`wc_<store id>_user_<id>`), or creates it, and sends
 its id (`customer_id`) with the order instead of the billing name and email. The id is
 kept in the user's meta, and the customer is updated when their billing name, email or
 phone changes. Guests are sent as before. So are names GetPayIn does not accept (letters
 and spaces only, up to 95 characters each) and any order where the customer cannot be
 found or created: a customer problem never stops a checkout.
 
+All the stores of one GetPayIn company share one list of customers and products, so each
+reference starts with an id of this store (eight letters and digits, made once and kept in
+the `getpayin_site_id` option). Do not delete that option: references made without it would
+create the customers and products again.
+
 ### Send order lines as GetPayIn products
 
 Each product or variation in the order is saved as a GetPayIn product under the
-reference `wc_product_<id>`, with its name, its price in minor units (12345 is 123.45),
+reference `wc_<store id>_product_<id>`, with its name, its price in minor units (12345 is 123.45),
 the order currency and up to eight https images, and the order is sent as those
 products and quantities so GetPayIn can report on them. The price of a line is its price
 in the order, divided by its quantity. The order is sent this way only when the lines add

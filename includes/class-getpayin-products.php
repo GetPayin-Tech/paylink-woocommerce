@@ -13,7 +13,7 @@ if (!defined('ABSPATH')) {
  * Works out the `items` of a checkout and keeps the GetPayIn products behind them in step.
  *
  * Each line of an order is a product or a variation, kept in GetPayIn under a stable
- * `external_reference` (`wc_product_<id>`) with its name, its price in minor units, the order's
+ * `external_reference` (`wc_<store>_product_<id>`) with its name, its price in minor units, the order's
  * currency and up to eight https image URLs. The id GetPayIn gave it is cached with the fields
  * it was synced with, per environment. A product is fetched from GetPayIn before every
  * checkout and its price and currency compared with the order's, because a price changed in
@@ -27,7 +27,7 @@ if (!defined('ABSPATH')) {
  */
 class Paylink_Products {
 
-    const REFERENCE_PREFIX = 'wc_product_';
+    const REFERENCE_SUFFIX = '_product_';
     const META_PREFIX      = '_getpayin_product_';
     const NAME_MAX         = 190;
     const IMAGES_MAX       = 8;
@@ -70,13 +70,15 @@ class Paylink_Products {
     }
 
     /**
-     * The reference a product or variation is known by in GetPayIn.
+     * The reference a product or variation is known by in GetPayIn: the id of this store and the
+     * product id (`wc_<store>_product_<id>`), so another store of the company cannot name the
+     * same product.
      *
      * @param int $product_id Product or variation id.
      * @return string
      */
     public static function reference($product_id) {
-        return self::REFERENCE_PREFIX . (int) $product_id;
+        return Paylink_Site::prefix() . self::REFERENCE_SUFFIX . (int) $product_id;
     }
 
     /**

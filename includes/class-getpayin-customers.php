@@ -22,7 +22,7 @@ if (!defined('ABSPATH')) {
  */
 class Paylink_Customers {
 
-    const REFERENCE_PREFIX = 'wc_user_';
+    const REFERENCE_SUFFIX = '_user_';
     const META_PREFIX      = '_getpayin_customer_';
     const NAME_PATTERN     = '/^[\p{L}\s]+$/u';
     const NAME_MAX         = 95;
@@ -64,13 +64,14 @@ class Paylink_Customers {
     }
 
     /**
-     * The reference a WordPress user is known by in GetPayIn.
+     * The reference a WordPress user is known by in GetPayIn: the id of this store and the user
+     * id (`wc_<store>_user_<id>`), so another store of the company cannot name the same customer.
      *
      * @param int $user_id WordPress user id.
      * @return string
      */
     public static function reference($user_id) {
-        return self::REFERENCE_PREFIX . (int) $user_id;
+        return Paylink_Site::prefix() . self::REFERENCE_SUFFIX . (int) $user_id;
     }
 
     /**

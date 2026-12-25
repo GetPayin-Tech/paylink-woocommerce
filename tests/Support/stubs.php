@@ -38,6 +38,7 @@ function paylink_test_reset() {
         'tokens'    => array(),
         'cron'      => array(),
         'transients' => array(),
+        'options'   => array(),
         'user'      => 0,
     );
 }
@@ -178,6 +179,20 @@ function is_wp_error($thing) {
 
 function status_header($code) {
     $GLOBALS['paylink_test']['status'] = $code;
+}
+
+function get_option($key, $default = false) {
+    return array_key_exists($key, $GLOBALS['paylink_test']['options']) ? $GLOBALS['paylink_test']['options'][$key] : $default;
+}
+
+function add_option($key, $value, $deprecated = '', $autoload = 'yes') {
+    if (array_key_exists($key, $GLOBALS['paylink_test']['options'])) {
+        return false;
+    }
+
+    $GLOBALS['paylink_test']['options'][$key] = $value;
+
+    return true;
 }
 
 function get_transient($key) {

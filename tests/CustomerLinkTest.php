@@ -59,7 +59,7 @@ class CustomerLinkTest extends GatewayTestCase {
      * @return array
      */
     private function record(array $override = array()) {
-        return array_merge(array('id' => self::CUSTOMER, 'first_name' => 'Ada', 'last_name' => 'Lovelace', 'email' => 'ada@example.test', 'phone' => '+201000000000', 'external_reference' => 'wc_user_42'), $override);
+        return array_merge(array('id' => self::CUSTOMER, 'first_name' => 'Ada', 'last_name' => 'Lovelace', 'email' => 'ada@example.test', 'phone' => '+201000000000', 'external_reference' => Paylink_Customers::reference(42)), $override);
     }
 
     /**
@@ -124,7 +124,7 @@ class CustomerLinkTest extends GatewayTestCase {
         $body   = json_decode($create['args']['body'], true);
         $key    = $create['args']['headers']['Idempotency-Key'];
 
-        $this->assertSame('wc_user_42', $body['external_reference']);
+        $this->assertSame(Paylink_Customers::reference(42), $body['external_reference']);
         $this->assertSame('Ada', $body['first_name']);
         $this->assertLessThanOrEqual(64, strlen($key));
         $this->assertStringStartsWith('wc_customer_42_', $key);

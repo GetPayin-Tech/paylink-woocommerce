@@ -57,6 +57,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   id in the user's meta, updates it when the billing name, email or phone changes, and
   sends `customer_id` with the order. Guests, names GetPayIn does not accept and any
   customer lookup or create failure fall back to the billing name and email.
+- **References name the store.** The references of customers and products
+  (`wc_<store id>_user_<id>`, `wc_<store id>_product_<id>`) start with an id of this store,
+  made once and kept in the `getpayin_site_id` option, because every store of a GetPayIn
+  company shares one list of customers and products.
 
 - **Send order lines as GetPayIn products (off by default).** Each line is saved as a
   GetPayIn product (price in minor units, the order currency, up to eight https images)
