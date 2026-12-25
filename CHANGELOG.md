@@ -75,8 +75,18 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   sends the request again in the background (WP-Cron, a few times with growing waits): a
   paid answer completes the order, a decline lets the shopper try again, and when GetPayIn
   still has not answered a note is left on the order. A timeout, a conflict or a rate limit
-  is never treated as a decline. The shopper may try again with the same card. The plugin sends the shopper to the bank's
-  confirmation page when it is asked for, and finishes the charge on return. Deleting a saved card in My
+  is never treated as a decline, and neither is a repeat refused before GetPayIn looks at
+  the key (a 422 with `errors`, a 401, 403 or 404): only a 422 without `errors`, a bank
+  decline, closes the attempt. The shopper may try again with the same card, except when a
+  repeat is answered "already submitted": the shopper is then told to use another payment
+  method. The background send can be the first charge: it can run up to about 2.5 hours
+  after checkout, with no shopper present. It never runs for an order that is no longer
+  waiting for payment (cancelled, for example) or after another payment method was opened
+  on the order, and leaves a note instead. When the bank asks for a security check it
+  cannot be done in the background: the attempt is closed with a note, and the shopper
+  must pay again. The plugin sends the shopper to the bank's
+  confirmation page when it is asked for, and finishes the charge on return; two returns
+  at once cannot finish it twice. Deleting a saved card in My
   account revokes it at GetPayIn. Needs the Capture payment action, and the webhook URL
   registered in the GetPayIn dashboard: the result of a saved-card charge is sent only
   there, even when Callback URLs is on.

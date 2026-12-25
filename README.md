@@ -257,7 +257,15 @@ treated as a decline: the order stays as it is, the shopper may try again with t
 card, and the plugin also sends the same request again in the background a few minutes
 later (WP-Cron, up to five times, with growing waits). Every send carries the same
 Idempotency-Key, so GetPayIn answers with the result of the first charge instead of
-charging again. If it still has not answered, a note is left on the order: check it in
+charging again. The background send can be the first charge: it can run up to about 2.5
+hours after checkout, with no shopper present. It never runs for an order that is no
+longer waiting for payment (a cancelled order, for example) or after another payment
+method was opened on the order: a note on the order asks you to check GetPayIn instead.
+If the bank asks for a security check during a background send, the attempt is closed
+with a note and the shopper must pay again. A repeat refused before GetPayIn looks at the
+key (a 422 with a list of errors, a 401, 403 or 404) leaves the attempt open; only a bank
+decline closes it. When a repeat is answered "already submitted", the shopper is told to
+use another payment method. If it still has not answered, a note is left on the order: check it in
 GetPayIn before taking another payment. Deleting a saved card in **My account** revokes it at GetPayIn.
 
 The result of a saved-card charge is sent only to the webhook URL registered in the
