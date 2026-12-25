@@ -720,7 +720,9 @@ trait Paylink_Saved_Cards {
      * on the order is the proof. The transaction id used is the one GetPayIn gave when it paused the
      * charge, not anything posted back, and the order is paid only on GetPayIn's answer. A
      * refusal ends the attempt; an answer that does not say leaves the charge open, so the
-     * return link can be used again. The order and the state are checked first, for a paid order
+     * return link can be used again. Two returns at once cannot both finish the charge: the
+     * return holds the same short lock on the order that a checkout does, and a second return
+     * that finds it held is sent on with a notice. The order and the state are checked first, for a paid order
      * as for any other: a request that fails the check is sent to the checkout page.
      *
      * @return void
@@ -745,6 +747,43 @@ trait Paylink_Saved_Cards {
             return;
         }
 
+        $lock_key = 'paylink_lock_' . (int) $order->get_id();
+
+        if (get_transient($lock_key)) {
+            $this->log(sprintf('Concurrent saved card return for order #%d ignored (lock held).', $order->get_id()), 'warning');
+            wc_add_notice(__('We are confirming your payment with the bank. Please do not pay again: your order will update as soon as it is confirmed.', 'paylink-woocommerce'), 'notice');
+            $this->redirect_after_return($order, true);
+            return;
+        }
+
+        set_transient($lock_key, time(), self::PROCESS_LOCK_TTL);
+
+        try {
+            $outcome = $this->complete_card_return($order, $auth);
+        } finally {
+            delete_transient($lock_key);
+        }
+
+        $this->redirect_after_return($order, $outcome['thank_you'], $outcome['payment_page']);
+    }
+
+    /**
+     * Finish the charge of a verified card return, while the order's lock is held. The order is
+     * read again first: a return that was waiting on the lock must not finish a charge the
+     * other return has already finished.
+     *
+     * @param WC_Order $order Order instance.
+     * @param array    $auth  The charge the order was waiting to finish.
+     * @return array { @type bool $thank_you, @type bool $payment_page } Where to send the shopper.
+     */
+    private function complete_card_return($order, array $auth) {
+        $fresh = wc_get_order($order->get_id());
+        $order = $fresh ? $fresh : $order;
+
+        if ($order->is_paid() || $this->pending_card_authentication($order) === null) {
+            return array('thank_you' => true, 'payment_page' => false);
+        }
+
         $result = $this->api()->token_authentication_complete($auth['card_token'], $auth['invoice_id'], $auth['authentication_transaction_id']);
         $status = isset($result['status']) ? (int) $result['status'] : 0;
 
@@ -754,8 +793,8 @@ trait Paylink_Saved_Cards {
             $this->update_order_status_from_gateway($order, $paid === 'PAID' ? 'PAID' : 'pending', 'saved card', $auth['invoice_id']);
             $order->save();
             wc_add_notice($paid === 'PAID' ? __('Payment confirmed successfully.', 'paylink-woocommerce') : __('Payment is still pending. We will update your order once GetPayIn confirms the result.', 'paylink-woocommerce'), $paid === 'PAID' ? 'success' : 'notice');
-            $this->redirect_after_return($order, true);
-            return;
+
+            return array('thank_you' => true, 'payment_page' => false);
         }
 
         if ($status >= 400 && $status < 500) {
@@ -763,13 +802,14 @@ trait Paylink_Saved_Cards {
             $this->update_order_status_from_gateway($order, 'failed', 'saved card', $auth['invoice_id']);
             $order->save();
             wc_add_notice(__('Payment failed. Please try again or choose another payment method.', 'paylink-woocommerce'), 'error');
-            $this->redirect_after_return($order, false, true);
-            return;
+
+            return array('thank_you' => false, 'payment_page' => true);
         }
 
         $order->add_order_note(__('GetPayIn did not confirm the saved card charge after the bank confirmation. Do not take another payment for this order until it reports a result.', 'paylink-woocommerce'));
         wc_add_notice(__('We are confirming your payment with the bank. Please do not pay again: your order will update as soon as it is confirmed.', 'paylink-woocommerce'), 'notice');
-        $this->redirect_after_return($order, true);
+
+        return array('thank_you' => true, 'payment_page' => false);
     }
 
     /**

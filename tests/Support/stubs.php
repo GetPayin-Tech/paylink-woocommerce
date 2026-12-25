@@ -37,6 +37,7 @@ function paylink_test_reset() {
         'attachments' => array(),
         'tokens'    => array(),
         'cron'      => array(),
+        'transients' => array(),
         'user'      => 0,
     );
 }
@@ -180,14 +181,18 @@ function status_header($code) {
 }
 
 function get_transient($key) {
-    return false;
+    return isset($GLOBALS['paylink_test']['transients'][$key]) ? $GLOBALS['paylink_test']['transients'][$key] : false;
 }
 
 function set_transient($key, $value, $ttl) {
+    $GLOBALS['paylink_test']['transients'][$key] = $value;
+
     return true;
 }
 
 function delete_transient($key) {
+    unset($GLOBALS['paylink_test']['transients'][$key]);
+
     return true;
 }
 

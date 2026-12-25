@@ -778,6 +778,49 @@ class SavedCardsTest extends GatewayTestCase {
     }
 
     /**
+     * A return that finds the order's lock held is sent on without a call to GetPayIn, and the
+     * lock is released after a return that ran.
+     */
+    public function test_a_return_with_the_order_lock_held_makes_no_call() {
+        $order = $this->waiting_order();
+        $GLOBALS['paylink_test']['transients']['paylink_lock_7'] = time();
+
+        $redirect = $this->run_card_return($this->card_gateway());
+
+        $this->assertSame(array(), $GLOBALS['paylink_test']['http']);
+        $this->assertSame($order->get_checkout_order_received_url(), $redirect);
+        $this->assertNotSame('', $order->get_meta(WC_Gateway_Paylink::META_CARD_AUTH));
+
+        unset($GLOBALS['paylink_test']['transients']['paylink_lock_7']);
+        $this->queue(200, array('success' => true, 'data' => array('invoice_id' => 321, 'paid_status' => 'PAID')));
+        $this->run_card_return($this->card_gateway());
+
+        $this->assertArrayNotHasKey('paylink_lock_7', $GLOBALS['paylink_test']['transients']);
+    }
+
+    /**
+     * A second return that arrives while the first is still waiting for GetPayIn does not
+     * finish the charge again.
+     */
+    public function test_a_second_return_during_the_first_does_not_complete_twice() {
+        $order   = $this->waiting_order();
+        $gateway = $this->card_gateway();
+        $inner   = null;
+
+        $GLOBALS['paylink_test']['http_next'][] = function () use ($gateway, &$inner) {
+            $inner = $this->run_card_return($gateway);
+
+            return array('code' => 200, 'body' => json_encode(array('success' => true, 'data' => array('invoice_id' => 321, 'paid_status' => 'PAID'))));
+        };
+
+        $this->run_card_return($gateway);
+
+        $this->assertCount(1, $GLOBALS['paylink_test']['http']);
+        $this->assertSame($order->get_checkout_order_received_url(), $inner);
+        $this->assertSame('processing', $order->get_status());
+    }
+
+    /**
      * A return that passes the check for an order already paid goes to the thank-you page
      * without another call.
      */
