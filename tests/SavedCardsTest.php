@@ -369,11 +369,11 @@ class SavedCardsTest extends GatewayTestCase {
     }
 
     /**
-     * A charge whose answer was lost is not sent again: the shopper is told it is being
-     * confirmed, and no call goes out.
+     * Lose the answer to the first charge of order 7 and return the gateway.
+     *
+     * @return WC_Gateway_Paylink
      */
-    public function test_a_retry_after_a_lost_answer_sends_no_second_charge() {
-        $order = $this->order_of_user();
+    private function lost_first_charge() {
         $this->saved_token();
         $_POST['wc-paylink-payment-token'] = '3';
         $gateway = $this->card_gateway();
@@ -382,15 +382,143 @@ class SavedCardsTest extends GatewayTestCase {
         $GLOBALS['paylink_test']['http_next'][] = new WP_Error('timeout', 'cURL error 28');
         $gateway->process_payment(7);
 
+        return $gateway;
+    }
+
+    /**
+     * After a lost answer a retry sends exactly one more request: the same body and key, with no
+     * new 3-D Secure setup.
+     */
+    public function test_a_retry_after_a_lost_answer_sends_the_same_request_again() {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+
         $this->assertSame('1', $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
         $calls = count($GLOBALS['paylink_test']['http']);
 
+        $GLOBALS['paylink_test']['http_next'][] = new WP_Error('timeout', 'cURL error 28');
         $second = $gateway->process_payment(7);
+        $charges = $this->charges();
 
         $this->assertSame('failure', $second['result']);
         $this->assertStringContainsString('being confirmed', $second['messages']);
-        $this->assertCount($calls, $GLOBALS['paylink_test']['http']);
-        $this->assertCount(1, $this->charges());
+        $this->assertCount($calls + 1, $GLOBALS['paylink_test']['http']);
+        $this->assertCount(2, $charges);
+        $this->assertSame($charges[0]['args']['body'], $charges[1]['args']['body']);
+        $this->assertSame($charges[0]['args']['headers'], $charges[1]['args']['headers']);
+        $this->assertSame('1', $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
+        $this->assertSame('ref-1', json_decode($charges[1]['args']['body'], true)['authentication_reference_id']);
+    }
+
+    /**
+     * A repeat answered with success completes the order.
+     */
+    public function test_a_replay_answered_with_success_completes_the_order() {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+
+        $this->queue(201, array('data' => array('invoice_id' => 900, 'paid_status' => 'PAID')));
+        $second = $gateway->process_payment(7);
+
+        $this->assertSame('success', $second['result']);
+        $this->assertSame('processing', $order->get_status());
+        $this->assertSame('900', $order->get_meta(WC_Gateway_Paylink::META_INVOICE_ID));
+        $this->assertSame('', (string) $order->get_meta(WC_Gateway_Paylink::META_CARD_REQUEST));
+    }
+
+    /**
+     * "Already submitted" with an invoice id is resolved with a status check, and PAID completes.
+     */
+    public function test_already_submitted_with_an_invoice_is_resolved_by_a_status_check() {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+
+        $this->queue(422, array('success' => false, 'message' => 'This charge was already submitted with the same idempotency key.', 'data' => array('invoice_id' => 901)));
+        $this->queue(200, array('success' => true, 'data' => array('invoice_id' => 901, 'paid_status' => 'PAID', 'external_reference' => '7')));
+        $second = $gateway->process_payment(7);
+
+        $this->assertSame('success', $second['result']);
+        $paths = $this->paths();
+
+        $this->assertSame('/api/integration/check-status', end($paths));
+        $this->assertSame('901', $order->get_meta(WC_Gateway_Paylink::META_INVOICE_ID));
+        $this->assertSame('processing', $order->get_status());
+    }
+
+    /**
+     * "Already submitted" with an invoice that is still unpaid keeps the attempt open, and one
+     * that GetPayIn reports failed closes it.
+     */
+    public function test_a_status_check_keeps_waiting_or_declines() {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+
+        $this->queue(422, array('message' => 'This charge was already submitted with the same idempotency key.', 'data' => array('invoice_id' => 901)));
+        $this->queue(200, array('data' => array('invoice_id' => 901, 'paid_status' => 'UNPAID')));
+        $waiting = $gateway->process_payment(7);
+
+        $this->assertSame('failure', $waiting['result']);
+        $this->assertSame('1', $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
+
+        $this->queue(422, array('message' => 'This charge was already submitted with the same idempotency key.', 'data' => array('invoice_id' => 901)));
+        $this->queue(200, array('data' => array('invoice_id' => 901, 'paid_status' => 'VOIDED')));
+        $gateway->process_payment(7);
+
+        $this->assertSame('', (string) $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
+        $this->assertSame('2', $order->get_meta(WC_Gateway_Paylink::META_CARD_ATTEMPT));
+    }
+
+    /**
+     * A repeat that GetPayIn declines closes the attempt, so the next try gets a new key.
+     */
+    public function test_a_declined_replay_closes_the_attempt_and_the_next_try_gets_a_new_key() {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+
+        $this->queue(422, array('success' => false, 'message' => 'Insufficient funds.'));
+        $gateway->process_payment(7);
+
+        $this->assertSame('2', $order->get_meta(WC_Gateway_Paylink::META_CARD_ATTEMPT));
+        $this->assertSame('', (string) $order->get_meta(WC_Gateway_Paylink::META_CARD_REQUEST));
+
+        $this->queue(200, array('data' => array('reference_id' => 'ref-2')));
+        $this->queue(201, array('data' => array('invoice_id' => 902, 'paid_status' => 'PAID')));
+        $third   = $gateway->process_payment(7);
+        $charges = $this->charges();
+
+        $this->assertSame('success', $third['result']);
+        $this->assertCount(3, $charges);
+        $this->assertNotSame($charges[0]['args']['headers']['Idempotency-Key'], $charges[2]['args']['headers']['Idempotency-Key']);
+    }
+
+    /**
+     * A repeat answered 202 goes to the step-up page as a first answer does.
+     */
+    public function test_a_replay_that_needs_the_bank_goes_to_the_step_up_page() {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+
+        $this->queue(202, array('success' => false, 'status' => 'requires_authentication', 'data' => array('invoice_id' => 321, 'card_token' => 'tok_abc', 'step_up_url' => 'https://bank.example.test/step', 'access_token' => 'jwt-1', 'authentication_transaction_id' => 'txn-5')));
+        $second = $gateway->process_payment(7);
+
+        $this->assertSame('success', $second['result']);
+        $this->assertSame('https://shop.test/?wc-api=paylink_card_stepup&order=7&key=wc_order_key7', $second['redirect']);
+        $this->assertSame('txn-5', json_decode($order->get_meta(WC_Gateway_Paylink::META_CARD_AUTH), true)['authentication_transaction_id']);
+    }
+
+    /**
+     * A 422 under idempotency_key on a repeat keeps the attempt open and the order unchanged.
+     */
+    public function test_a_replay_refused_under_the_key_stays_open() {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+
+        $this->queue(422, array('message' => 'The given data was invalid.', 'errors' => array('idempotency_key' => array('This Idempotency-Key was already used with a different request.'))));
+        $second = $gateway->process_payment(7);
+
+        $this->assertSame('failure', $second['result']);
+        $this->assertSame('1', $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
+        $this->assertSame('pending', $order->get_status());
     }
 
     /**

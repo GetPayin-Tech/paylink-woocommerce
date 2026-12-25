@@ -63,9 +63,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   and pay with it later. The card is kept as a WooCommerce payment token only from the
   signed `card_token.created` webhook. Paying with a saved card prepares 3-D Secure,
   charges with an Idempotency-Key (made of the order, the card, the amount and an
-  attempt number, so a retry after a lost answer is never charged twice and a declined
-  card can be tried again; while an attempt has no answer the order takes no new
-  saved-card charge), sends the shopper to the bank's confirmation page
+  attempt number, so a declined card can be tried again under a new key). When the answer
+  to a charge is lost, paying again sends the same request again, with the same key, so the
+  card is never charged twice and an order whose first request never arrived can still be
+  paid), sends the shopper to the bank's confirmation page
   when it is asked for, and finishes the charge on return. Deleting a saved card in My
   account revokes it at GetPayIn. Needs the Capture payment action, and the webhook URL
   registered in the GetPayIn dashboard: the result of a saved-card charge is sent only

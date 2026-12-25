@@ -47,6 +47,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const META_TOKENIZE         = '_paylink_tokenize';
     const META_CARD_ATTEMPT     = '_paylink_card_attempt';
     const META_CARD_OPEN        = '_paylink_card_attempt_open';
+    const META_CARD_REQUEST     = '_paylink_card_request';
 
     /**
      * How long, in seconds, a refund the plugin sent stays remembered: the Idempotency-Key of a

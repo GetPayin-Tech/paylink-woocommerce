@@ -236,18 +236,45 @@ class Paylink_Api {
         return $this->send_signed($endpoint, $operation, $this->signed_request($operation, $signed, $headers));
     }
 
+    /**
+     * Sign a request and keep it as it goes on the wire: the JSON body and the headers.
+     *
+     * @param string $operation Operation name of the endpoint.
+     * @param array  $signed    Signed fields in the documented field order.
+     * @param array  $headers   Extra request headers (for example Idempotency-Key).
+     * @return array { @type string $body, @type array $headers }
+     */
+    private function signed_request($operation, array $signed, array $headers = array()) {
+        $signature = Paylink_Signature::sign_request($signed, $this->hash_token, $operation);
+
         $payload                 = $signature['fields'];
         $payload['token']        = $this->public_token;
         $payload['signature']    = $signature['signature'];
         $payload['signature_v2'] = $signature['signature_v2'];
 
-        $url = $this->base_url . $endpoint;
-        $this->log(sprintf('POST %s payload: %s', $url, $this->redact_for_log($payload)));
+        return array(
+            'body'    => (string) wp_json_encode($payload),
+            'headers' => array_merge(array('Accept' => 'application/json', 'Content-Type' => 'application/json'), $headers),
+        );
+    }
+
+    /**
+     * POST a request made by signed_request(), the same bytes every time it is sent.
+     *
+     * @param string $endpoint  API path.
+     * @param string $operation Operation name of the endpoint.
+     * @param array  $request   Request from signed_request().
+     * @return array { @type bool $ok, @type array $data, @type string $message, @type string $error }
+     */
+    private function send_signed($endpoint, $operation, array $request) {
+        $url     = $this->base_url . $endpoint;
+        $payload = json_decode($request['body'], true);
+        $this->log(sprintf('POST %s payload: %s', $url, $this->redact_for_log(is_array($payload) ? $payload : array())));
 
         $response = wp_remote_post($url, array(
             'method'  => 'POST',
-            'headers' => array_merge(array('Accept' => 'application/json', 'Content-Type' => 'application/json'), $headers),
-            'body'    => wp_json_encode($payload),
+            'headers' => $request['headers'],
+            'body'    => $request['body'],
             'timeout' => 30,
         ));
 
@@ -271,6 +298,27 @@ class Paylink_Api {
     }
 
     /**
+     * Create a product (`products.store`). The price is an integer in minor units and `images`
+     * is a list of up to eight https URLs. The Idempotency-Key makes a repeat of the same
+     * request return the first product.
+     *
+     * @param array  $fields          Product fields: name, price, currency, images, external_reference.
+     * @param string $idempotency_key Idempotency-Key header value, at most 64 characters.
+     * @return array { @type bool $ok, @type array $data (the product), @type string $error, @type array $errors }
+     */
+    public function create_product(array $fields, $idempotency_key) {
+        return $this->request_v2(
+            'POST',
+            self::PRODUCTS_ENDPOINT,
+            self::OPERATION_PRODUCTS_STORE,
+            $fields,
+            array(),
+            array('Idempotency-Key' => (string) $idempotency_key),
+            array('price')
+        );
+    }
+
+    /**
      * Create a customer (`customers.store`). The Idempotency-Key makes a repeat of the same
      * request return the first customer.
      *
@@ -287,6 +335,16 @@ class Paylink_Api {
             array(),
             array('Idempotency-Key' => (string) $idempotency_key)
         );
+    }
+
+    /**
+     * Send a charge made by prepare_token_charge(), byte for byte as it was made.
+     *
+     * @param array $request Request from prepare_token_charge().
+     * @return array Same result as token_charge().
+     */
+    public function send_token_charge(array $request) {
+        return $this->send_signed(self::TOKEN_CHARGE_ENDPOINT, self::OPERATION_TOKEN_CHARGE, $request);
     }
 
     /**
