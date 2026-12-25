@@ -196,4 +196,40 @@ class CardCronTest extends GatewayTestCase {
         $this->assertCount(3, $charges);
         $this->assertNotSame($charges[0]['args']['headers']['Idempotency-Key'], $charges[2]['args']['headers']['Idempotency-Key']);
     }
+
+    /**
+     * The shopper opens a hosted checkout after the lost answer: the background resend must not
+     * charge the saved card as well, and leaves a note.
+     */
+    public function test_cron_does_not_charge_after_a_hosted_checkout_was_opened() {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+        $_POST['wc-paylink-payment-token'] = 'new';
+        $this->queue(200, array('data' => array('checkout_url' => 'https://pay.example.test/c/1', 'invoice_id' => 55, 'expires_at' => '2099-01-01 00:00:00')));
+        $gateway->process_payment(7);
+        $this->queue(201, array('data' => array('invoice_id' => 900, 'paid_status' => 'PAID')));
+        $gateway->run_card_resend(7);
+
+        $this->assertCount(1, $this->charges());
+        $this->assertTrue($order->has_note('opened another way to pay'));
+    }
+
+    /**
+     * Reusing a hosted checkout that already existed counts as opening another way to pay.
+     */
+    public function test_cron_does_not_charge_after_a_hosted_checkout_was_reused() {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+        $order->update_meta_data(WC_Gateway_Paylink::META_INVOICE_ID, '55');
+        $order->update_meta_data(WC_Gateway_Paylink::META_CHECKOUT_URL, 'https://pay.example.test/c/1');
+        $order->update_meta_data(WC_Gateway_Paylink::META_CHECKOUT_EXPIRES, '2099-01-01 00:00:00');
+        $order->update_meta_data(WC_Gateway_Paylink::META_CHECKOUT_TOTAL, $this->call($gateway, 'order_total_signature', array($order)));
+        $_POST['wc-paylink-payment-token'] = 'new';
+        $result = $gateway->process_payment(7);
+        $this->queue(201, array('data' => array('invoice_id' => 900, 'paid_status' => 'PAID')));
+        $gateway->run_card_resend(7);
+
+        $this->assertSame('success', $result['result']);
+        $this->assertCount(1, $this->charges());
+    }
 }

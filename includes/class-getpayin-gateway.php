@@ -52,6 +52,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const META_CARD_OPEN        = '_paylink_card_attempt_open';
     const META_CARD_REQUEST     = '_paylink_card_request';
     const META_CARD_RESENDS     = '_paylink_card_resends';
+    const META_CARD_SUPERSEDED  = '_paylink_card_superseded';
     const CARD_RESEND_HOOK      = 'paylink_resend_card_charge';
     /**
      * Seconds before the first background resend of a card charge; it doubles each time.
@@ -1454,7 +1455,10 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             return $subscription_result;
         }
 
-        $saved_token           = $this->posted_saved_token($order);
+        $saved_token = $this->posted_saved_token($order);
+        if ($saved_token === null) {
+            $this->mark_card_attempt_superseded($order);
+        }
         $existing_checkout_url = $saved_token === null ? $this->get_reusable_checkout_url($order) : '';
         if ($existing_checkout_url) {
             $this->log(sprintf('Reusing existing GetPayIn checkout for order #%d', $order->get_id()));

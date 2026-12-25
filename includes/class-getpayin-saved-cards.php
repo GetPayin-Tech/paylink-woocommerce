@@ -281,6 +281,23 @@ trait Paylink_Saved_Cards {
     }
 
     /**
+     * Remember that the shopper chose another way to pay while a saved-card attempt is open
+     * (a hosted checkout was opened, reused or issued after the attempt started), so the
+     * background resend does not charge the card on top of it.
+     *
+     * @param WC_Order $order Order instance.
+     * @return void
+     */
+    private function mark_card_attempt_superseded($order) {
+        if ((string) $order->get_meta(self::META_CARD_OPEN) !== '1') {
+            return;
+        }
+
+        $order->update_meta_data(self::META_CARD_SUPERSEDED, '1');
+        $order->save();
+    }
+
+    /**
      * Close the open saved-card attempt of an order and move to the next attempt number, so the
      * next charge goes out under a new Idempotency-Key, and forget the request kept for it.
      * Called only when GetPayIn definitely refused the charge or reported the order failed.
@@ -296,6 +313,7 @@ trait Paylink_Saved_Cards {
         $order->delete_meta_data(self::META_CARD_OPEN);
         $order->delete_meta_data(self::META_CARD_REQUEST);
         $order->delete_meta_data(self::META_CARD_RESENDS);
+        $order->delete_meta_data(self::META_CARD_SUPERSEDED);
         $order->update_meta_data(self::META_CARD_ATTEMPT, (string) (max(1, (int) $order->get_meta(self::META_CARD_ATTEMPT)) + 1));
     }
 
@@ -421,12 +439,15 @@ trait Paylink_Saved_Cards {
     /**
      * Send the kept request of an order again from WP-Cron, under the same key (GetPayIn answers
      * with the first charge's result, or charges for the first time when the first request never
-     * arrived). An order that is no longer waiting for payment (cancelled, refunded) is not
-     * sent, and a note asks the merchant to check GetPayIn. A paid answer completes the order; a
-     * decline closes the attempt; an answer that says nothing schedules another try later, up to CARD_RESEND_MAX tries, and then leaves a
-     * note for the merchant. A charge that needs the shopper's bank cannot be finished without
-     * the shopper: the attempt is closed and a note says the shopper must pay again, which
-     * starts a new charge under a new key.
+     * arrived). An order that is no longer waiting for payment (cancelled, refunded), or whose
+     * shopper opened another way to pay after the attempt started, is not sent, and a note asks
+     * the merchant to check GetPayIn: the saved card could be charged on top of that payment.
+     * This resend can be the first charge, up to about two and a half hours after checkout and
+     * with no shopper present. A paid answer completes the order; a decline closes the attempt;
+     * an answer that says nothing schedules another try later, up to CARD_RESEND_MAX tries, and
+     * then leaves a note for the merchant. A charge that needs the shopper's bank cannot be
+     * finished without the shopper: the attempt is closed and a note says the shopper must pay
+     * again, which starts a new charge under a new key.
      *
      * @param int $order_id Order id.
      * @return void
@@ -436,6 +457,13 @@ trait Paylink_Saved_Cards {
         $request = $order ? $this->kept_card_request($order) : null;
 
         if (!$order || $request === null || (string) $order->get_meta(self::META_CARD_OPEN) !== '1' || $order->is_paid()) {
+            return;
+        }
+
+        if ((string) $order->get_meta(self::META_CARD_SUPERSEDED) === '1') {
+            $order->add_order_note(__('The saved card charge was not sent again in the background because the shopper opened another way to pay after it. Look at the order in GetPayIn before taking another payment.', 'paylink-woocommerce'));
+            $order->save();
+
             return;
         }
 
