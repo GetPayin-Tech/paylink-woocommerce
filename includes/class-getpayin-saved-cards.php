@@ -529,7 +529,10 @@ trait Paylink_Saved_Cards {
      * order, a voided or reversed invoice closes the attempt, anything else keeps waiting. (The
      * "already submitted" answer of GetPayIn carries no invoice today, so it usually keeps
      * waiting until GetPayIn reports the order.) A 422 under `idempotency_key` means the kept
-     * request no longer matches the key and is logged as such. Any other refusal is a decline or
+     * request no longer matches the key and is logged as such. When a repeat gets the "already
+     * submitted" answer, the shopper is told to pick another payment method, because the same
+     * card can only get the same answer; the attempt is not closed, as the first charge may
+     * still turn out paid. Any other refusal is a decline or
      * a rejected request: the attempt is closed and the shopper sees GetPayIn's reason.
      *
      * @param WC_Order $order  Order instance.
@@ -566,6 +569,10 @@ trait Paylink_Saved_Cards {
             $this->schedule_card_resend($order);
             $order->save();
             $order->add_order_note(__('GetPayIn did not confirm the saved card charge. Do not take another payment for this order until it reports a result.', 'paylink-woocommerce'));
+
+            if ($resent && stripos($message, 'already submitted') !== false) {
+                return $this->payment_failure(__('Your earlier payment with this card has not been confirmed yet, and it cannot be sent again. Please choose another payment method. Your order will update if GetPayIn confirms the earlier payment.', 'paylink-woocommerce'));
+            }
 
             return $this->payment_failure($resent
                 ? $this->card_confirming_message()

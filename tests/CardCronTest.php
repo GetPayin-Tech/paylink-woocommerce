@@ -232,4 +232,20 @@ class CardCronTest extends GatewayTestCase {
         $this->assertSame('success', $result['result']);
         $this->assertCount(1, $this->charges());
     }
+
+    /**
+     * A repeat answered "already submitted" tells the shopper to use another payment method,
+     * not the same card, and leaves the attempt open.
+     */
+    public function test_already_submitted_tells_the_shopper_to_use_another_method() {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+        $this->queue(422, array('success' => false, 'message' => 'This charge was already submitted with the same idempotency key.', 'reason_code' => null));
+        $result = $gateway->process_payment(7);
+
+        $this->assertSame('failure', $result['result']);
+        $this->assertStringContainsString('choose another payment method', $result['messages']);
+        $this->assertStringNotContainsString('same card', $result['messages']);
+        $this->assertSame('1', (string) $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
+    }
 }
