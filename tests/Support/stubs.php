@@ -36,6 +36,7 @@ function paylink_test_reset() {
         'products'  => array(),
         'attachments' => array(),
         'tokens'    => array(),
+        'cron'      => array(),
         'user'      => 0,
     );
 }
@@ -95,6 +96,22 @@ function apply_filters($tag, $value) {
     }
 
     return $value;
+}
+
+function wp_next_scheduled($hook, $args = array()) {
+    foreach ($GLOBALS['paylink_test']['cron'] as $event) {
+        if ($event['hook'] === $hook && $event['args'] === $args) {
+            return $event['time'];
+        }
+    }
+
+    return false;
+}
+
+function wp_schedule_single_event($time, $hook, $args = array()) {
+    $GLOBALS['paylink_test']['cron'][] = array('time' => $time, 'hook' => $hook, 'args' => $args);
+
+    return true;
 }
 
 function do_action($tag) {

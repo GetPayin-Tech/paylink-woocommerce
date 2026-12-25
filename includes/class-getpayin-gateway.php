@@ -48,6 +48,10 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const META_CARD_ATTEMPT     = '_paylink_card_attempt';
     const META_CARD_OPEN        = '_paylink_card_attempt_open';
     const META_CARD_REQUEST     = '_paylink_card_request';
+    const META_CARD_RESENDS     = '_paylink_card_resends';
+    const CARD_RESEND_HOOK      = 'paylink_resend_card_charge';
+    const CARD_RESEND_DELAY     = 300; // seconds before the first background resend; doubles each time.
+    const CARD_RESEND_MAX       = 5;
 
     /**
      * How long, in seconds, a refund the plugin sent stays remembered: the Idempotency-Key of a

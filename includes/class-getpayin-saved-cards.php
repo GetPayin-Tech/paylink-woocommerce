@@ -120,8 +120,9 @@ trait Paylink_Saved_Cards {
      * with the result of the first charge or, when the first request never arrived, charges for
      * the first time. A paid or paused answer is handled as usual; a decline closes the attempt;
      * a charge GetPayIn names but has not paid is asked about with a status check; any other
-     * lost answer keeps the attempt open and the shopper is told the payment is being confirmed.
-     * It is closed by a decline, or by GetPayIn reporting the order failed.
+     * lost answer keeps the attempt open, the shopper is told they may try again with the same
+     * card and will not be charged twice, and a background resend (WP-Cron) asks again a few
+     * minutes later. It is closed by a decline, or by GetPayIn reporting the order failed.
      *
      * @param WC_Order         $order Order instance.
      * @param WC_Payment_Token $token The saved card.
@@ -186,7 +187,7 @@ trait Paylink_Saved_Cards {
         if ($request === null) {
             $this->log(sprintf('Saved card charge for order #%d refused: an earlier attempt has no answer yet.', $order->get_id()), 'warning');
 
-            return $this->payment_failure($this->card_confirming_message());
+            return $this->payment_failure(__('An earlier payment for this order is still being confirmed with the bank. Please try again with the same card, or wait: your order will update as soon as GetPayIn confirms the result.', 'paylink-woocommerce'));
         }
 
         $this->log(sprintf('Saved card charge for order #%d is sent again with the same request and key: the earlier attempt has no answer yet.', $order->get_id()), 'warning');
@@ -196,13 +197,14 @@ trait Paylink_Saved_Cards {
 
     /**
      * The request kept on the order for the open attempt, or null when none is kept, it is not
-     * for the card the shopper chose, or it is not for the order's amount and currency.
+     * for the card the shopper chose (checked only when a card is given), or it is not for the
+     * order's amount and currency.
      *
-     * @param WC_Order         $order Order instance.
-     * @param WC_Payment_Token $token The saved card.
+     * @param WC_Order              $order Order instance.
+     * @param WC_Payment_Token|null $token The saved card, or null when no shopper is present.
      * @return array|null { @type string $body, @type array $headers }
      */
-    private function kept_card_request($order, $token) {
+    private function kept_card_request($order, $token = null) {
         $kept = json_decode((string) $order->get_meta(self::META_CARD_REQUEST), true);
 
         if (!is_array($kept) || !isset($kept['body'], $kept['headers']) || !is_string($kept['body']) || !is_array($kept['headers'])) {
@@ -213,7 +215,7 @@ trait Paylink_Saved_Cards {
 
         if (!is_array($body)
             || !isset($body['card_token'], $body['price'], $body['currency'])
-            || (string) $body['card_token'] !== (string) $token->get_token()
+            || ($token !== null && (string) $body['card_token'] !== (string) $token->get_token())
             || (string) $body['price'] !== $this->normalize_amount($order->get_total(), $order->get_currency())
             || (string) $body['currency'] !== $this->normalize_field($order->get_currency())) {
             return null;
@@ -228,7 +230,7 @@ trait Paylink_Saved_Cards {
      * @return string
      */
     private function card_confirming_message() {
-        return __('Your payment is being confirmed with the bank. Please do not pay again: your order will update as soon as GetPayIn confirms the result.', 'paylink-woocommerce');
+        return __('Your payment is being confirmed with the bank. You may try again with the same card: you will not be charged twice. Your order will update as soon as GetPayIn confirms the result.', 'paylink-woocommerce');
     }
 
     /**
@@ -293,6 +295,7 @@ trait Paylink_Saved_Cards {
 
         $order->delete_meta_data(self::META_CARD_OPEN);
         $order->delete_meta_data(self::META_CARD_REQUEST);
+        $order->delete_meta_data(self::META_CARD_RESENDS);
         $order->update_meta_data(self::META_CARD_ATTEMPT, (string) (max(1, (int) $order->get_meta(self::META_CARD_ATTEMPT)) + 1));
     }
 
@@ -361,6 +364,114 @@ trait Paylink_Saved_Cards {
     }
 
     /**
+     * Whether a failed charge answer leaves it unknown if the card was charged: no answer, a
+     * server error, a timeout (408), a conflict (409), a rate limit (429), a 422 under
+     * `idempotency_key`, or the 422 that says the charge was already submitted under the same
+     * key. Only a refusal outside this list is a decline, or a request GetPayIn rejected before
+     * it charged anything.
+     *
+     * @param array $result Result of Paylink_Api::send_token_charge().
+     * @return bool
+     */
+    private function card_charge_outcome_is_unknown(array $result) {
+        $status  = isset($result['status']) ? (int) $result['status'] : 0;
+        $errors  = isset($result['errors']) && is_array($result['errors']) ? $result['errors'] : array();
+        $message = isset($result['error']) && is_string($result['error']) ? $result['error'] : '';
+
+        return $status === 0
+            || $status >= 500
+            || in_array($status, array(408, 409, 429), true)
+            || isset($errors['idempotency_key'])
+            || stripos($message, 'idempotency') !== false
+            || stripos($message, 'already submitted') !== false;
+    }
+
+    /**
+     * Ask, in the background, how an open attempt ended. A few minutes after an answer was lost
+     * a WP-Cron event sends the kept request again under the same key, so the order resolves
+     * even when the shopper never comes back. GetPayIn's `card_token.charge_*` notification
+     * cannot do it: it names only the invoice, which this site does not know yet, and carries no
+     * reference of the order. One event per order is waiting at a time.
+     *
+     * @param WC_Order $order Order instance.
+     * @return void
+     */
+    private function schedule_card_resend($order) {
+        if ((string) $order->get_meta(self::META_CARD_OPEN) !== '1' || $this->kept_card_request($order) === null) {
+            return;
+        }
+
+        $args = array((int) $order->get_id());
+
+        if (wp_next_scheduled(self::CARD_RESEND_HOOK, $args)) {
+            return;
+        }
+
+        $resends = (int) $order->get_meta(self::META_CARD_RESENDS);
+
+        wp_schedule_single_event(time() + self::CARD_RESEND_DELAY * (2 ** $resends), self::CARD_RESEND_HOOK, $args);
+    }
+
+    /**
+     * Send the kept request of an order again from WP-Cron, under the same key (GetPayIn answers
+     * with the first charge's result, or charges for the first time when the first request never
+     * arrived). A paid answer completes the order; a decline closes the attempt; an answer that
+     * says nothing schedules another try later, up to CARD_RESEND_MAX tries, and then leaves a
+     * note for the merchant. A charge that needs the shopper's bank is left open: the shopper
+     * is taken to the bank when they pay again.
+     *
+     * @param int $order_id Order id.
+     * @return void
+     */
+    public function run_card_resend($order_id) {
+        $order   = wc_get_order((int) $order_id);
+        $request = $order ? $this->kept_card_request($order) : null;
+
+        if (!$order || $request === null || (string) $order->get_meta(self::META_CARD_OPEN) !== '1' || $order->is_paid()) {
+            return;
+        }
+
+        $tries = (int) $order->get_meta(self::META_CARD_RESENDS) + 1;
+        $order->update_meta_data(self::META_CARD_RESENDS, (string) $tries);
+
+        $result = $this->api()->send_token_charge($request);
+        $status = isset($result['status']) ? (int) $result['status'] : 0;
+
+        if (!empty($result['ok']) && $status === 201 && isset($result['data']['invoice_id'])) {
+            $this->finish_card_charge($order, $result['data']);
+            $order->add_order_note(__('GetPayIn confirmed the saved card charge in the background.', 'paylink-woocommerce'));
+
+            return;
+        }
+
+        if (!empty($result['ok']) && $status === 202) {
+            $order->add_order_note(__('The saved card charge needs the shopper to confirm with the bank. Ask the shopper to pay again.', 'paylink-woocommerce'));
+            $order->save();
+
+            return;
+        }
+
+        if (!$this->card_charge_outcome_is_unknown($result)) {
+            $this->log(sprintf('Saved card charge for order #%d was refused in the background (HTTP %d).', $order->get_id(), $status), 'warning');
+            $this->close_card_attempt($order);
+            $order->add_order_note(__('GetPayIn declined the saved card charge. The shopper may try again.', 'paylink-woocommerce'));
+            $order->save();
+
+            return;
+        }
+
+        if ($tries >= self::CARD_RESEND_MAX) {
+            $order->add_order_note(__('GetPayIn still has not confirmed the saved card charge after several checks. Look at the order in GetPayIn before taking another payment.', 'paylink-woocommerce'));
+            $order->save();
+
+            return;
+        }
+
+        $order->save();
+        $this->schedule_card_resend($order);
+    }
+
+    /**
      * Answer a charge that was neither paid nor paused for the shopper.
      *
      * A 422 under `idempotency_key`, or one that says the charge was already submitted under the
@@ -385,7 +496,7 @@ trait Paylink_Saved_Cards {
         $errors  = isset($result['errors']) && is_array($result['errors']) ? $result['errors'] : array();
         $message = isset($result['error']) && is_string($result['error']) ? $result['error'] : '';
 
-        if ($status === 0 || $status >= 500 || in_array($status, array(408, 409, 429), true) || isset($errors['idempotency_key']) || stripos($message, 'idempotency') !== false || stripos($message, 'already submitted') !== false) {
+        if ($this->card_charge_outcome_is_unknown($result)) {
             $this->log(sprintf('Saved card charge for order #%d has an unknown outcome (HTTP %d): %s', $order->get_id(), $status, $message), 'warning');
 
             if (isset($errors['idempotency_key'])) {
@@ -406,12 +517,13 @@ trait Paylink_Saved_Cards {
                 }
             }
 
+            $this->schedule_card_resend($order);
             $order->save();
             $order->add_order_note(__('GetPayIn did not confirm the saved card charge. Do not take another payment for this order until it reports a result.', 'paylink-woocommerce'));
 
             return $this->payment_failure($resent
                 ? $this->card_confirming_message()
-                : __('We could not confirm your payment with the bank. Please do not pay again: your order will update as soon as GetPayIn confirms the result.', 'paylink-woocommerce'));
+                : __('We could not confirm your payment with the bank. You may try again with the same card: you will not be charged twice. Your order will update as soon as GetPayIn confirms the result.', 'paylink-woocommerce'));
         }
 
         $this->log(sprintf('Saved card charge for order #%d was refused (HTTP %d): %s', $order->get_id(), $status, $message), 'warning');

@@ -197,6 +197,25 @@ function paylink_init_gateway() {
 add_action('plugins_loaded', 'paylink_init_gateway');
 
 /**
+ * Background resend of a saved-card charge whose answer was lost (a WP-Cron event). Cron may run
+ * before WooCommerce has loaded its gateways, so the gateway is fetched here.
+ *
+ * @param int $order_id Order id.
+ */
+function paylink_run_card_resend($order_id) {
+    if (!function_exists('WC') || !class_exists('WC_Gateway_Paylink')) {
+        return;
+    }
+
+    $gateways = WC()->payment_gateways()->payment_gateways();
+
+    if (isset($gateways['paylink']) && method_exists($gateways['paylink'], 'run_card_resend')) {
+        $gateways['paylink']->run_card_resend($order_id);
+    }
+}
+add_action('paylink_resend_card_charge', 'paylink_run_card_resend');
+
+/**
  * Register the GetPayIn gateway with WooCommerce.
  *
  * @param array $gateways Existing gateways.

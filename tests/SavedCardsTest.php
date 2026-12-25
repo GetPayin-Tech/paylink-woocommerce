@@ -837,7 +837,7 @@ class SavedCardsTest extends GatewayTestCase {
         $result = $this->card_gateway()->process_payment(7);
 
         $this->assertSame('failure', $result['result']);
-        $this->assertStringContainsString('do not pay again', strtolower($result['messages']));
+        $this->assertStringContainsString('will not be charged twice', $result['messages']);
         $this->assertSame('pending', $order->get_status());
         $this->assertTrue($order->has_note('Do not take another payment'));
     }
@@ -855,7 +855,7 @@ class SavedCardsTest extends GatewayTestCase {
         $result = $this->card_gateway()->process_payment(7);
 
         $this->assertSame('failure', $result['result']);
-        $this->assertStringContainsString('do not pay again', strtolower($result['messages']));
+        $this->assertStringContainsString('will not be charged twice', $result['messages']);
         $this->assertSame('pending', $order->get_status());
     }
 
@@ -999,5 +999,126 @@ class SavedCardsTest extends GatewayTestCase {
         $this->assertCount(2, $charges);
         $this->assertNotSame($charges[0]['args']['headers']['Idempotency-Key'], $charges[1]['args']['headers']['Idempotency-Key']);
         $this->assertSame('txn-6', json_decode($order->get_meta(WC_Gateway_Paylink::META_CARD_AUTH), true)['authentication_transaction_id']);
+    }
+
+    /**
+     * The scheduled events of the background resend.
+     *
+     * @return array[]
+     */
+    private function cron_events() {
+        return $GLOBALS['paylink_test']['cron'];
+    }
+
+    /**
+     * A lost answer schedules one background resend a few minutes later, and a second lost
+     * answer does not add another.
+     */
+    public function test_a_lost_answer_schedules_one_background_resend() {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+
+        $events = $this->cron_events();
+
+        $this->assertCount(1, $events);
+        $this->assertSame(WC_Gateway_Paylink::CARD_RESEND_HOOK, $events[0]['hook']);
+        $this->assertSame(array(7), $events[0]['args']);
+        $this->assertGreaterThanOrEqual(time() + WC_Gateway_Paylink::CARD_RESEND_DELAY - 5, $events[0]['time']);
+
+        $GLOBALS['paylink_test']['http_next'][] = new WP_Error('timeout', 'cURL error 28');
+        $gateway->process_payment(7);
+
+        $this->assertCount(1, $this->cron_events());
+    }
+
+    /**
+     * A decline or a first-time success schedules nothing.
+     */
+    public function test_a_clear_answer_schedules_no_resend() {
+        $this->order_of_user();
+        $this->saved_token();
+        $_POST['wc-paylink-payment-token'] = '3';
+        $this->queue(200, array('data' => array('reference_id' => 'ref-1')));
+        $this->queue(422, array('success' => false, 'message' => 'Insufficient funds.'));
+        $this->card_gateway()->process_payment(7);
+
+        $this->assertSame(array(), $this->cron_events());
+    }
+
+    /**
+     * The background resend sends the kept request again, byte for byte, and a paid answer
+     * completes the order without the shopper.
+     */
+    public function test_the_background_resend_completes_the_order() {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+
+        $this->queue(201, array('data' => array('invoice_id' => 900, 'paid_status' => 'PAID')));
+        $gateway->run_card_resend(7);
+        $charges = $this->charges();
+
+        $this->assertCount(2, $charges);
+        $this->assertSame($charges[0]['args']['body'], $charges[1]['args']['body']);
+        $this->assertSame($charges[0]['args']['headers'], $charges[1]['args']['headers']);
+        $this->assertSame('processing', $order->get_status());
+        $this->assertSame('900', $order->get_meta(WC_Gateway_Paylink::META_INVOICE_ID));
+    }
+
+    /**
+     * A decline in the background closes the attempt, so the shopper's next try is a new charge.
+     */
+    public function test_the_background_resend_closes_the_attempt_on_a_decline() {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+
+        $this->queue(422, array('success' => false, 'message' => 'Insufficient funds.'));
+        $gateway->run_card_resend(7);
+
+        $this->assertSame('', (string) $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
+        $this->assertSame('2', $order->get_meta(WC_Gateway_Paylink::META_CARD_ATTEMPT));
+        $this->assertSame('pending', $order->get_status());
+    }
+
+    /**
+     * An unknown answer schedules the next try later, up to the limit, and then leaves a note.
+     */
+    public function test_the_background_resend_backs_off_and_then_gives_up() {
+        $order   = $this->order_of_user();
+        $gateway = $this->lost_first_charge();
+        $times   = array($this->cron_events()[0]['time']);
+
+        for ($try = 1; $try < WC_Gateway_Paylink::CARD_RESEND_MAX; $try++) {
+            $GLOBALS['paylink_test']['cron'] = array();
+            $this->queue(429, array('message' => 'Too many requests.'));
+            $gateway->run_card_resend(7);
+
+            $this->assertCount(1, $this->cron_events(), 'try ' . $try . ' schedules the next');
+            $times[] = $this->cron_events()[0]['time'];
+        }
+
+        $this->assertGreaterThan($times[0], $times[1]);
+        $this->assertGreaterThan($times[1], $times[2]);
+        $this->assertGreaterThan($times[2], $times[3]);
+
+        $GLOBALS['paylink_test']['cron'] = array();
+        $this->queue(429, array('message' => 'Too many requests.'));
+        $gateway->run_card_resend(7);
+
+        $this->assertSame(array(), $this->cron_events());
+        $this->assertTrue($order->has_note('still has not confirmed'));
+        $this->assertSame('1', $order->get_meta(WC_Gateway_Paylink::META_CARD_OPEN));
+        $charges = $this->charges();
+        $this->assertSame($charges[0]['args']['headers']['Idempotency-Key'], end($charges)['args']['headers']['Idempotency-Key']);
+    }
+
+    /**
+     * The background resend does nothing for an order whose attempt is closed or already paid.
+     */
+    public function test_the_background_resend_skips_a_settled_order() {
+        $order = $this->order_of_user();
+        $order->update_meta_data(WC_Gateway_Paylink::META_CARD_OPEN, '');
+        $this->card_gateway()->run_card_resend(7);
+
+        $this->assertSame(array(), $GLOBALS['paylink_test']['http']);
     }
 }
