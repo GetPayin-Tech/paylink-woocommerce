@@ -74,6 +74,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **Customer, product and mandate lookups are signed correctly.** The query string of
   these requests is now percent-encoded, so the signature keeps its `+`, `/` and trailing
   `=` instead of being altered on the way.
+- **A changed order total is never sent under the first request's key.** The
+  Idempotency-Key of the checkout request now includes the order total and currency, also
+  when the order is sent as products.
 - **An order paid by installment plan at checkout is updated.** Notifications of a plan
   carry a mandate id, and with WooCommerce Subscriptions active they still reach the
   order: it is held while the plan

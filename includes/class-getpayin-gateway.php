@@ -1954,13 +1954,14 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
     /**
      * Build the Idempotency-Key for one checkout request: the order key, then a short hash of
-     * the fields sent. A retry of the same request for the same order carries the same key, so
-     * it never creates a duplicate GetPayIn invoice. When the details change before the shopper
-     * pays (a corrected email or address, a changed plugin setting), the hash changes and so
-     * does the key: GetPayIn refuses a key reused with a different request, so reusing the old
-     * one would leave the shopper unable to pay. The token and the signatures are left out of
-     * the hash; the fields are sorted so their order never matters. At most 64 characters, the
-     * server's limit.
+     * the fields sent and of the order total and currency. The total is hashed because an items
+     * request carries no amount, so a changed price would otherwise keep the key. A retry of the
+     * same request for the same order carries the same key, so it never creates a duplicate
+     * GetPayIn invoice. When the details change before the shopper pays (a corrected email or
+     * address, a changed total, a changed plugin setting), the hash changes and so does the key:
+     * GetPayIn refuses a key reused with a different request, so reusing the old one would leave
+     * the shopper unable to pay. The token and the signatures are left out of the hash; the
+     * fields are sorted so their order never matters. At most 64 characters, GetPayIn's limit.
      *
      * @param WC_Order $order    Order instance.
      * @param array    $signed   The signed fields sent.
@@ -1970,6 +1971,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     private function build_idempotency_key($order, array $signed, array $unsigned) {
         $fields = array_merge($signed, $unsigned);
         unset($fields['token'], $fields['signature'], $fields['signature_v2']);
+        $fields['wc_order_total'] = $this->order_total_signature($order);
         ksort($fields);
 
         return substr('wc_' . $order->get_order_key(), 0, 47) . '_' . substr(hash('sha256', (string) wp_json_encode($fields)), 0, 16);
@@ -3496,6 +3498,16 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         return array('paylink-checkout');
     }
 
+
+    /**
+     * The order total and currency as one string, in the amount format sent to GetPayIn.
+     *
+     * @param WC_Order $order Order instance.
+     * @return string
+     */
+    private function order_total_signature($order) {
+        return $this->normalize_amount($order->get_total(), $order->get_currency()) . ' ' . $this->normalize_field($order->get_currency());
+    }
 
     /**
      * Return a still-usable GetPayIn checkout URL for the given order, or empty string.
