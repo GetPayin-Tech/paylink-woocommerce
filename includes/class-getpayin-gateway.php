@@ -22,6 +22,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const META_CHECKOUT_EXPIRES = '_paylink_checkout_expires_at';
     const META_MANDATE_ID       = '_paylink_mandate_id';
     const META_MANDATE_STATUS   = '_paylink_mandate_status';
+    const META_EXTERNAL_REF     = '_paylink_external_reference';
     const API_ENDPOINT_LIVE     = 'https://pay.getpayin.com';
     const API_ENDPOINT_TEST     = 'https://pay.getpayin.com';
     const LOG_SOURCE            = 'paylink';
@@ -1393,6 +1394,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             $invoice_id   = $result['invoice_id'];
 
             $this->remember_invoice($order, (string) $invoice_id);
+            $this->remember_checkout_identity($order, (string) $invoice_id, isset($fields['unsigned']) && is_array($fields['unsigned']) ? $fields['unsigned'] : array());
             $order->update_meta_data(self::META_INVOICE_ID, $invoice_id);
             $order->update_meta_data(self::META_CHECKOUT_URL, $checkout_url);
             $order->update_meta_data(self::META_CHECKOUT_EXPIRES, $result['expires_at']);
@@ -1557,7 +1559,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * The `signed` map is ordered to match the server's signature contract exactly:
      * first_name, last_name, email, order_title, order_amount, address, city,
      * country, currency, [redirection_url], [webhook_url]. Unsigned fields
-     * (payment_mode, installments) travel in the body but are excluded from the HMAC.
+     * (external_reference, payment_mode, installments) travel in the body
+     * but are excluded from both signatures.
      *
      * @param WC_Order $order Order instance.
      * @return array{signed: array<string,string>, unsigned: array<string,string>}
@@ -1588,7 +1591,9 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             $signed['webhook_url']     = $own_urls['webhook_url'];
         }
 
-        $unsigned = array();
+        $unsigned = array(
+            'external_reference' => $this->order_reference($order),
+        );
         if ($this->payment_mode === 'authorize') {
             $unsigned['payment_mode'] = 'authorize';
         }
@@ -1646,6 +1651,84 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             'redirection_url' => $return_url,
             'webhook_url'     => $webhook_url,
         );
+    }
+
+    /**
+     * The reference sent with a checkout so every result for it names the order: the order
+     * number, trimmed, at most 255 characters (GetPayIn's limit).
+     *
+     * @param WC_Order $order Order instance.
+     * @return string
+     */
+    private function order_reference($order) {
+        $reference = trim((string) $order->get_order_number());
+
+        return function_exists('mb_substr') ? mb_substr($reference, 0, 255) : substr($reference, 0, 255);
+    }
+
+    /**
+     * Keep the reference the checkout just issued was created with, which it carries on every
+     * result.
+     *
+     * @param WC_Order $order      Order instance.
+     * @param string   $invoice_id The invoice just issued.
+     * @param array    $unsigned   The unsigned fields that were sent.
+     * @return void
+     */
+    private function remember_checkout_identity($order, $invoice_id, array $unsigned) {
+        if (!empty($unsigned['external_reference'])) {
+            $this->add_meta_value($order, self::META_EXTERNAL_REF, (string) $unsigned['external_reference']);
+        }
+    }
+
+    /**
+     * Add a value to a multi-value order meta unless it is already there.
+     *
+     * @param WC_Order $order Order instance.
+     * @param string   $key   Meta key.
+     * @param string   $value Value.
+     * @return void
+     */
+    private function add_meta_value($order, $key, $value) {
+        if (!in_array($value, $this->meta_values($order, $key), true)) {
+            $order->add_meta_data($key, $value, false);
+        }
+    }
+
+    /**
+     * Every value of a multi-value order meta, as strings.
+     *
+     * @param WC_Order $order Order instance.
+     * @param string   $key   Meta key.
+     * @return string[]
+     */
+    private function meta_values($order, $key) {
+        return array_map(static function ($meta) {
+            return is_object($meta) && isset($meta->value) ? (string) $meta->value : (string) $meta;
+        }, (array) $order->get_meta($key, false));
+    }
+
+    /**
+     * Whether a verified message belongs to this order by the reference it carries.
+     *
+     * A message with no reference is accepted (an invoice opened before references were sent has
+     * none). One that carries a reference must name this order: its order number, or a reference
+     * the plugin itself sent for it.
+     *
+     * @param WC_Order $order     Order found by the invoice id.
+     * @param string   $reference The `external_reference` of the verified message.
+     * @return bool
+     */
+    private function reference_matches($order, $reference) {
+        $reference = trim((string) $reference);
+
+        if ($reference === '') {
+            return true;
+        }
+
+        $known = array_merge($this->meta_values($order, self::META_EXTERNAL_REF), array($this->order_reference($order)));
+
+        return in_array($reference, $known, true);
     }
 
     /**
@@ -1925,6 +2008,13 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             return;
         }
 
+        if (!$this->reference_matches($order, $normalized['external_reference'])) {
+            $this->log(sprintf('Return for invoice %s names another order (reference %s), so order #%d is left unchanged.', $invoice_id, $normalized['external_reference'], $order->get_id()), 'error');
+            wc_add_notice(__('We could not verify the payment confirmation. If your payment was completed it will be confirmed by webhook shortly.', 'paylink-woocommerce'), 'notice');
+            $this->redirect_after_return(false);
+            return;
+        }
+
         $result = $this->update_order_status_from_gateway($order, $status, 'redirect', $invoice_id);
 
         switch ($result) {
@@ -1997,6 +2087,11 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
         if (!$order) {
             $this->log('Order not found for invoice ID: ' . $invoice_id, 'warning');
+            return;
+        }
+
+        if (!$this->reference_matches($order, $payload['external_reference'])) {
+            $this->log(sprintf('Webhook for invoice %s names another order (reference %s), so order #%d is left unchanged.', $invoice_id, $payload['external_reference'], $order->get_id()), 'error');
             return;
         }
 
@@ -2361,7 +2456,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
     /**
      * Read the fields of a callback the signature covers: `invoice_id`, `invoice_status`,
-     * `message` and `success`. Any other name that carries a similar value (an alias for the
+     * `message`, `success` and, when present, `external_reference`. Any other name that carries a similar value (an alias for the
      * invoice or the status) is not covered by the signature, so it is never read: the order is
      * found and its status set from the signed fields only.
      *
@@ -2372,12 +2467,13 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      */
     private function normalize_gateway_payload(array $data) {
         return array(
-            'invoice_id' => $this->get_array_value($data, array('invoice_id')),
-            'status'     => $this->get_array_value($data, array('invoice_status')),
-            'signature'  => $this->get_array_value($data, array('signature')),
-            'message'    => $this->get_array_value($data, array('message')),
-            'success'    => array_key_exists('success', $data) ? $this->bool_from_value($data['success']) : null,
-            'raw'        => $data,
+            'invoice_id'         => $this->get_array_value($data, array('invoice_id')),
+            'status'             => $this->get_array_value($data, array('invoice_status')),
+            'signature'          => $this->get_array_value($data, array('signature')),
+            'message'            => $this->get_array_value($data, array('message')),
+            'external_reference' => $this->get_array_value($data, array('external_reference')),
+            'success'            => array_key_exists('success', $data) ? $this->bool_from_value($data['success']) : null,
+            'raw'                => $data,
         );
     }
 

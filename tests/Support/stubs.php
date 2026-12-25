@@ -220,7 +220,7 @@ function wp_remote_retrieve_body($response) {
 }
 
 function wp_generate_password($length = 12, $special = true, $extra = false) {
-    return str_repeat('b', $length);
+    return substr(bin2hex(random_bytes($length)), 0, $length);
 }
 
 function wp_http_validate_url($url) {

@@ -15,6 +15,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   endpoint it is for. Every browser return and webhook that carries `signature_v2` is
   verified with it, covering the event name on a webhook, and is refused when it does
   not verify. The old `signature` is checked only when `signature_v2` is absent.
+- **Your order number travels with every payment.** The checkout request now carries
+  the WooCommerce order number as `external_reference`. A notification or return that
+  carries a different reference than the order it was matched to is refused, and the
+  order is left unchanged.
 
 ### Fixed
 

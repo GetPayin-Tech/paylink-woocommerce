@@ -148,6 +148,7 @@ class Paylink_Subscriptions {
 
         $order->update_meta_data(WC_Gateway_Paylink::META_MANDATE_ID, $mandate_id);
         $order->update_meta_data(WC_Gateway_Paylink::META_INVOICE_ID, $invoice_id);
+        $order->add_meta_data(WC_Gateway_Paylink::META_EXTERNAL_REF, 'wc_sub_' . $subscription->get_id(), false);
         $order->update_meta_data(WC_Gateway_Paylink::META_CHECKOUT_URL, $checkout_url);
         $order->update_meta_data(WC_Gateway_Paylink::META_CHECKOUT_EXPIRES, $result['expires_at']);
         $order->save();

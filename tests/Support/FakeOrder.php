@@ -126,6 +126,44 @@ class WC_Order {
         return 'https://shop.test/checkout/order-pay/' . $this->id . '/';
     }
 
+    public $billing = array(
+        'first_name' => ' Ada ',
+        'last_name'  => 'Lovelace',
+        'email'      => 'ada@example.test',
+        'address_1'  => '1 Main St',
+        'address_2'  => '',
+        'city'       => 'Cairo',
+        'country'    => 'EG',
+    );
+
+    public function get_billing_first_name() {
+        return $this->billing['first_name'];
+    }
+
+    public function get_billing_last_name() {
+        return $this->billing['last_name'];
+    }
+
+    public function get_billing_email() {
+        return $this->billing['email'];
+    }
+
+    public function get_billing_address_1() {
+        return $this->billing['address_1'];
+    }
+
+    public function get_billing_address_2() {
+        return $this->billing['address_2'];
+    }
+
+    public function get_billing_city() {
+        return $this->billing['city'];
+    }
+
+    public function get_billing_country() {
+        return $this->billing['country'];
+    }
+
     public function get_payment_method() {
         return $this->method;
     }
