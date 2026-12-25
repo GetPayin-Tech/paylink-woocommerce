@@ -2213,6 +2213,11 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 $this->redirect_after_return($order, true);
                 return;
 
+            case 'installment':
+                wc_add_notice(__('Your first installment was received. Your order will be completed when the plan is paid in full.', 'paylink-woocommerce'), 'success');
+                $this->redirect_after_return($order, true);
+                return;
+
             case 'held':
                 wc_add_notice(__('We are confirming your payment with the bank. Please do not pay again: your order will update as soon as it is confirmed.', 'paylink-woocommerce'), 'notice');
                 $this->redirect_after_return($order, true);
@@ -2395,7 +2400,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * @param string   $status     Status string from GetPayIn.
      * @param string   $source     Notification source (webhook|redirect).
      * @param string   $invoice_id Invoice identifier from GetPayIn.
-     * @return string Normalised result (success|authorized|failed|pending|held|retry|refunded|unknown).
+     * @return string Normalised result (success|authorized|failed|pending|held|installment|retry|refunded|unknown).
      */
     private function update_order_status_from_gateway($order, $status, $source, $invoice_id = '') {
         if (!$order instanceof WC_Order) {
@@ -2485,6 +2490,38 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 ));
                 $this->log(sprintf('Payment marked unpaid for order #%d (status: %s, source: %s)', $order->get_id(), $normalized_status, $source));
                 return 'retry';
+
+            case 'partially_paid':
+                if ($order->is_paid()) {
+                    return 'success';
+                }
+
+                if (!$order->has_status('on-hold')) {
+                    $order->update_status('on-hold', sprintf(
+                        /* translators: %s: notification context */
+                        __('Installment plan active via GetPayIn (%s). The order completes when the plan is paid in full.', 'paylink-woocommerce'),
+                        $context
+                    ));
+                }
+                return 'installment';
+
+            case 'installment_failed':
+                $order->add_order_note(sprintf(
+                    /* translators: %s: notification context */
+                    __('An installment payment failed via GetPayIn (%s). GetPayIn may retry it.', 'paylink-woocommerce'),
+                    $context
+                ));
+                return 'installment';
+
+            case 'installment_suspended':
+                if (!$order->is_paid()) {
+                    $order->update_status('on-hold', sprintf(
+                        /* translators: %s: notification context */
+                        __('Installment plan suspended via GetPayIn (%s).', 'paylink-woocommerce'),
+                        $context
+                    ));
+                }
+                return 'installment';
 
             case 'held':
                 if ($order->is_paid()) {
@@ -2723,9 +2760,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * The order status a webhook event stands for when the `invoice_status` alone does not say.
      * The installment events (plan activated, charged, payment failed, suspended, completed)
      * say where an installment plan stands: the invoice is PARTIALLY_PAID until the plan is
-     * paid in full. `installment.plan_completed` pays the order only when its `invoice_status`
-     * is PAID; with any other status it is handled by that status like any other webhook.
-     * `invoice.authorized` and `invoice.authorization_reversed` both carry `invoice_status` UNPAID, because the invoice is not paid; the event
+     * paid in full. `invoice.authorized` and `invoice.authorization_reversed` both carry `invoice_status` UNPAID, because the invoice is not paid; the event
      * says what happened. The event is read only when it was verified.
      *
      * @param string $event  Verified event name, or ''.
@@ -2736,9 +2771,18 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         $installment = array(
             'installment.plan_activated'  => 'PARTIALLY_PAID',
             'installment.charged'         => 'PARTIALLY_PAID',
+            'installment.plan_completed'  => 'PAID',
             'installment.payment_failed'  => 'installment_failed',
             'installment.plan_suspended'  => 'installment_suspended',
         );
+
+        if (isset($installment[$event])) {
+            return $installment[$event];
+        }
+
+        if (strtoupper($status) !== 'UNPAID') {
+            return $status;
+        }
 
         if ($event === 'invoice.authorized') {
             return 'AUTHORIZED';

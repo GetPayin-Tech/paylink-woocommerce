@@ -32,6 +32,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **An order paid by installment plan at checkout is updated.** Notifications of a plan
+  carry a mandate id, and with WooCommerce Subscriptions active they still reach the
+  order: it is held while the plan
+  is active or suspended and completes when the plan is paid in full.
 - **An authorized payment keeps its order on hold.** The `invoice.authorized` webhook
   reports the invoice as unpaid, and the order used to drop back to pending. It now
   stays on hold, and an authorization that is reversed cancels the order.

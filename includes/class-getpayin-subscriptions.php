@@ -167,7 +167,9 @@ class Paylink_Subscriptions {
     }
 
     /**
-     * Handle a verified `subscription.*` webhook.
+     * Handle a verified `subscription.*` webhook. A message that carries a mandate id but names
+     * no subscription (an installment plan opened at checkout, with its `installment.*` and
+     * `invoice.*` events) is left to the order flow, which finds the order by its invoice.
      *
      * @param bool               $handled    Whether already handled.
      * @param array              $payload    Verified webhook payload.
@@ -188,6 +190,10 @@ class Paylink_Subscriptions {
         $subscription = $this->find_subscription_by_mandate($mandate_id);
 
         if (!$subscription instanceof WC_Subscription) {
+            if (strpos($event, 'subscription.') !== 0) {
+                return $handled;
+            }
+
             $gateway->log(sprintf('Subscription webhook for unknown mandate %s (event: %s).', $mandate_id, $event), 'warning');
             return true;
         }
