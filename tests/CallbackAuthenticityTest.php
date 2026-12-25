@@ -171,7 +171,7 @@ class CallbackAuthenticityTest extends GatewayTestCase {
             'invoice'        => '502',
         );
 
-        $normalized = $this->call($this->gateway(), 'verified_callback', array($payload));
+        $normalized = $this->call($this->gateway(), 'verified_callback', array($payload, 'webhook'));
 
         $this->assertSame('501', $normalized['invoice_id']);
         $this->assertSame('UNPAID', $normalized['status']);
@@ -184,6 +184,6 @@ class CallbackAuthenticityTest extends GatewayTestCase {
         $payload = $this->signed('501', 'PAID', '1', 'Payment successful');
         $payload['invoice_id'] = '502';
 
-        $this->assertNull($this->call($this->gateway(), 'verified_callback', array($payload)));
+        $this->assertNull($this->call($this->gateway(), 'verified_callback', array($payload, 'webhook')));
     }
 }

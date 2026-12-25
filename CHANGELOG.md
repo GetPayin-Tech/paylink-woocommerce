@@ -7,6 +7,15 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- **Signature version 2.** Every request the plugin sends (checkout, subscription
+  checkout and the subscription pause, resume and cancel calls) now carries
+  `signature_v2` next to `signature`, signed over trimmed values and named for the
+  endpoint it is for. Every browser return and webhook that carries `signature_v2` is
+  verified with it, covering the event name on a webhook, and is refused when it does
+  not verify. The old `signature` is checked only when `signature_v2` is absent.
+
 ### Fixed
 
 - **The payment result is read from the signed fields only.** A browser return or a
@@ -14,6 +23,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `invoice_status`, the fields the signature covers, and nothing is read from them
   before the signature has verified. A return without a valid signature, or on a
   store without a Hash Token, no longer reaches an order.
+- **A notification that carries your own order reference now verifies.** The
+  version 1 signature of a return or webhook includes `external_reference` after
+  `message` whenever the notification carries one, not only for subscriptions.
 - **A shopper who changes their details before paying can still pay.** The
   Idempotency-Key sent on checkout creation now ends with a short hash of the fields
   sent, so a checkout with changed details (a corrected email or address, or a changed

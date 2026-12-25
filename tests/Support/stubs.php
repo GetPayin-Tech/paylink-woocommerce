@@ -186,3 +186,46 @@ function wc_get_order($id) {
 
     return false;
 }
+
+/**
+ * Record an outgoing HTTP request and answer with the next queued response.
+ *
+ * @param string $method HTTP method.
+ * @param string $url    URL.
+ * @param array  $args   Request arguments.
+ * @return array
+ */
+function paylink_test_http($method, $url, $args) {
+    $GLOBALS['paylink_test']['http'][] = array('method' => $method, 'url' => $url, 'args' => $args);
+
+    $next = array_shift($GLOBALS['paylink_test']['http_next']);
+
+    return $next !== null ? $next : array('code' => 200, 'body' => '{}');
+}
+
+function wp_remote_post($url, $args = array()) {
+    return paylink_test_http('POST', $url, $args);
+}
+
+function wp_remote_get($url, $args = array()) {
+    return paylink_test_http('GET', $url, $args);
+}
+
+function wp_remote_retrieve_response_code($response) {
+    return $response['code'];
+}
+
+function wp_remote_retrieve_body($response) {
+    return $response['body'];
+}
+
+function wp_generate_password($length = 12, $special = true, $extra = false) {
+    return str_repeat('b', $length);
+}
+
+function wp_http_validate_url($url) {
+    return (bool) filter_var($url, FILTER_VALIDATE_URL);
+}
+
+    return $url . (strpos($url, '?') === false ? '?' : '&') . $query;
+}

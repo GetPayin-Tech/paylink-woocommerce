@@ -6,12 +6,15 @@
  * one place the request-signing contract lives so the one-off gateway and the
  * recurring/subscriptions layer can never drift apart.
  *
- * Signing contract (must mirror the server):
- *   signature = base64( hmac_sha256( implode('', $signed_values), hash_token ) )
- * where $signed_values are the SIGNED fields only, in the exact order the server
- * validates them, concatenated with no separator. Unsigned fields (token,
- * payment_mode, installments_enabled, installments) travel in the body but are
- * excluded from the signature.
+ * Signing contract (must mirror GetPayIn's, see Paylink_Signature):
+ *   signature    = base64( hmac_sha256( implode('', $signed_values), hash_token ) )
+ *   signature_v2 = base64( hmac_sha256( "request:<operation name>\n<field>=<value>...", hash_token ) )
+ * where $signed_values are the SIGNED fields only, trimmed, in the documented field
+ * order, concatenated with no separator for version 1, and sorted by field name for
+ * version 2. Every request carries both: GetPayIn checks version 2 first and accepts
+ * version 1 only for an integration that has not retired it. Unsigned fields (token,
+ * payment_mode, installments_enabled, installments, external_reference on a one-off
+ * checkout, return_state) travel in the body but are excluded from both signatures.
  *
  * @package GetPayIn_WooCommerce
  */
@@ -28,6 +31,13 @@ class Paylink_Api {
     const INIT_ENDPOINT            = '/api/v2/integration/init';
     const RECURRING_INIT_ENDPOINT  = '/api/v2/integration/recurring/init';
     const RECURRING_BASE_ENDPOINT  = '/api/v2/integration/recurring/';
+
+    /**
+     * Operation names of the endpoints, the operation a version 2 request signature names.
+     */
+    const OPERATION_INIT           = 'integration.v2.init';
+    const OPERATION_RECURRING_INIT = 'integration.v2.recurring.init';
+    const OPERATION_MANDATE_PREFIX = 'integration.v2.recurring.';
 
     /**
      * Resolved API base URL (no trailing slash).
@@ -71,15 +81,13 @@ class Paylink_Api {
     }
 
     /**
-     * Sign an ordered list of already-stringified field values.
+     * Sign an ordered list of already-stringified field values (version 1).
      *
      * @param array $ordered_values Signed values in server-validation order.
      * @return string Base64 HMAC-SHA256 signature.
      */
     public function sign(array $ordered_values) {
-        $concatenated = implode('', $ordered_values);
-
-        return base64_encode(hash_hmac('sha256', $concatenated, $this->hash_token, true));
+        return Paylink_Signature::v1($ordered_values, $this->hash_token);
     }
 
     /**
@@ -127,9 +135,9 @@ class Paylink_Api {
         }
 
         $url  = $this->base_url . self::RECURRING_BASE_ENDPOINT . rawurlencode($uid) . '/' . $action;
-        $body = array(
-            'token'     => $this->public_token,
-            'signature' => $this->sign_uid($uid),
+        $body = array_merge(
+            array('token' => $this->public_token),
+            $this->sign_uid($uid, $action)
         );
 
         $response = wp_remote_post($url, array(
@@ -151,9 +159,9 @@ class Paylink_Api {
     public function mandate_status($uid) {
         $uid = (string) $uid;
         $url = add_query_arg(
-            array(
-                'token'     => $this->public_token,
-                'signature' => $this->sign_uid($uid),
+            array_merge(
+                array('token' => $this->public_token),
+                $this->sign_uid($uid, 'status')
             ),
             $this->base_url . self::RECURRING_BASE_ENDPOINT . rawurlencode($uid)
         );
@@ -167,13 +175,20 @@ class Paylink_Api {
     }
 
     /**
-     * Signature for the mandate lifecycle endpoints: HMAC over the uid itself.
+     * Signatures for the mandate lifecycle endpoints. Version 1 is the HMAC over the uid itself;
+     * version 2 signs the single field `mandate` under the endpoint's operation name.
      *
-     * @param string $uid Mandate uid.
-     * @return string
+     * @param string $uid       Mandate uid.
+     * @param string $operation cancel|pause|resume|status.
+     * @return array{signature: string, signature_v2: string}
      */
-    private function sign_uid($uid) {
-        return base64_encode(hash_hmac('sha256', (string) $uid, $this->hash_token, true));
+    private function sign_uid($uid, $operation) {
+        $signed = Paylink_Signature::sign_request(array('mandate' => $uid), $this->hash_token, self::OPERATION_MANDATE_PREFIX . $operation);
+
+        return array(
+            'signature'    => $signed['signature'],
+            'signature_v2' => $signed['signature_v2'],
+        );
     }
 
     /**
@@ -187,17 +202,16 @@ class Paylink_Api {
      * @return array
      */
     private function post_checkout($endpoint, array $signed, array $unsigned, $idempotency_key, $id_key) {
-        $signature = $this->sign(array_values($signed));
+        $operation = $id_key === 'mandate_id' ? self::OPERATION_RECURRING_INIT : self::OPERATION_INIT;
+        $signature = Paylink_Signature::sign_request($signed, $this->hash_token, $operation);
 
-        $payload = array();
-        foreach ($signed as $key => $value) {
-            $payload[$key] = (string) $value;
-        }
+        $payload = $signature['fields'];
         foreach ($unsigned as $key => $value) {
             $payload[$key] = (string) $value;
         }
-        $payload['token']     = $this->public_token;
-        $payload['signature'] = $signature;
+        $payload['token']        = $this->public_token;
+        $payload['signature']    = $signature['signature'];
+        $payload['signature_v2'] = $signature['signature_v2'];
 
         $url      = $this->base_url . $endpoint;
         $boundary = wp_generate_password(24, false, false);
@@ -403,7 +417,7 @@ class Paylink_Api {
             return '';
         }
 
-        $sensitive = array('signature', 'token', 'hash_token', 'public_token', 'authorization');
+        $sensitive = array('signature', 'signature_v2', 'token', 'hash_token', 'public_token', 'authorization');
         $copy      = array();
 
         foreach ($payload as $key => $value) {

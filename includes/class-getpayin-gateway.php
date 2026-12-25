@@ -1759,7 +1759,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
         $this->log('Webhook received raw payload: ' . $this->redact_payload_for_log($payload));
 
-        $normalized = $this->verified_callback($payload);
+        $normalized = $this->verified_callback($payload, Paylink_Signature::CONTEXT_WEBHOOK);
 
         if ($normalized === null) {
             $this->log('Invalid webhook signature — request rejected', 'error');
@@ -1891,7 +1891,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      */
     public function handle_payment_return() {
         $params     = $this->collect_return_params();
-        $normalized = $this->verified_callback($params);
+        $normalized = $this->verified_callback($params, Paylink_Signature::CONTEXT_REDIRECT);
 
         if ($normalized === null) {
             $this->log('Payment return refused: the signature is missing or does not verify.', 'error');
@@ -1958,75 +1958,6 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 $this->redirect_after_return($order, true);
                 return;
         }
-    }
-
-    /**
-     * Verify a GetPayIn callback signature (redirect return OR server webhook).
-     *
-     * The server signs the concatenated VALUES of an ordered subset of the payload,
-     * with no separator, and delivers the signature IN the payload (there is no
-     * signature header). The signed fields are, in order:
-     *
-     *   success, invoice_id, invoice_status, message
-     *
-     * plus, for subscription.* events only (detected by a present `mandate_id`):
-     *
-     *   mandate_id, external_reference, subscription_status
-     *
-     * `event`, `event_triggered_at`, `timezone`, `auth_code`, `refund_amount`,
-     * `refund_currency` and `signature` itself are excluded from the signature.
-     *
-     * @param array $params Decoded callback payload.
-     * @return bool
-     */
-    private function verify_signed_payload(array $params) {
-        if (empty($this->hash_token)) {
-            return false;
-        }
-
-        $signature = isset($params['signature']) ? (string) $params['signature'] : '';
-        if ($signature === '') {
-            return false;
-        }
-
-        $ordered = array(
-            $this->param_string($params, 'success'),
-            $this->param_string($params, 'invoice_id'),
-            $this->param_string($params, 'invoice_status'),
-            $this->param_string($params, 'message'),
-        );
-
-        if (array_key_exists('mandate_id', $params)) {
-            $ordered[] = $this->param_string($params, 'mandate_id');
-            $ordered[] = $this->param_string($params, 'external_reference');
-            $ordered[] = $this->param_string($params, 'subscription_status');
-        }
-
-        $expected = base64_encode(hash_hmac('sha256', implode('', $ordered), $this->hash_token, true));
-
-        return hash_equals($expected, $signature);
-    }
-
-    /**
-     * Stringify a single payload value for signature reconstruction, matching PHP's
-     * `implode` coercion on the server (missing/null → '', bool → '1'/'0').
-     *
-     * @param array  $params Payload.
-     * @param string $key    Field name.
-     * @return string
-     */
-    private function param_string(array $params, $key) {
-        if (!array_key_exists($key, $params)) {
-            return '';
-        }
-
-        $value = $params[$key];
-
-        if (is_bool($value)) {
-            return $value ? '1' : '0';
-        }
-
-        return is_scalar($value) ? (string) $value : '';
     }
 
     /**
@@ -2413,13 +2344,15 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * Check a callback's signature and, only when it verifies, read the result from it.
      *
      * Fails closed: without a Hash Token, without a signature, or with one that does not
-     * verify, nothing is returned and the caller must not touch an order.
+     * verify, nothing is returned and the caller must not touch an order. A `signature_v2`
+     * on the callback must verify; `signature` (version 1) is checked only when there is none.
      *
-     * @param array $params Decoded callback payload (browser return or webhook).
+     * @param array  $params  Decoded callback payload (browser return or webhook).
+     * @param string $context Paylink_Signature::CONTEXT_REDIRECT or CONTEXT_WEBHOOK.
      * @return array|null Normalised invoice_id/status view, or null when it does not verify.
      */
-    private function verified_callback(array $params) {
-        if (!$this->verify_signed_payload($params)) {
+    private function verified_callback(array $params, $context) {
+        if (!Paylink_Signature::verify_callback($context, $params, (string) $this->hash_token)) {
             return null;
         }
 
@@ -2831,7 +2764,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             return '';
         }
 
-        $sensitive = array('signature', 'signatureValue', 'sign', 'token', 'hash_token', 'public_token', 'authorization');
+        $sensitive = array('signature', 'signature_v2', 'signatureValue', 'sign', 'token', 'hash_token', 'public_token', 'authorization');
         $copy      = array();
 
         foreach ($payload as $key => $value) {

@@ -168,6 +168,7 @@ function paylink_init_gateway() {
 
     paylink_maybe_migrate_credentials();
 
+    require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-signature.php';
     require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-api.php';
     require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-gateway.php';
     require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-subscriptions.php';
