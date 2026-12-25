@@ -40,6 +40,11 @@ class Paylink_Api {
     const OPERATION_MANDATE_PREFIX = 'integration.v2.recurring.';
     const CHECK_STATUS_ENDPOINT    = '/api/integration/check-status';
     const OPERATION_CHECK_STATUS   = 'integration.check-status';
+    /**
+     * Seconds an answer of the status check is kept per invoice, so a return or a notification
+     * that is sent again many times cannot drive the store into GetPayIn's rate limit.
+     */
+    const CHECK_STATUS_CACHE_TTL   = 60;
     const SETTLE_ENDPOINT          = '/api/integration/settle';
     const OPERATION_SETTLE         = 'integration.settle';
     const REVERSE_ENDPOINT         = '/api/integration/reverse-authorization';
@@ -161,15 +166,31 @@ class Paylink_Api {
      * an instruction: an invoice that is not paid is an ordinary answer, `paid_status` UNPAID.
      * An answer that was lost on the way may come back as PAID.
      *
+     * A successful answer is kept for CHECK_STATUS_CACHE_TTL seconds per invoice, and asking
+     * again within that time returns it without a request. An answer that failed is never kept.
+     *
      * @param string $invoice_id GetPayIn invoice id.
      * @return array { @type bool $ok, @type array $data (invoice_id, paid_status, auth_code, external_reference), @type string $message, @type string $error }
      */
     public function check_status($invoice_id) {
-        return $this->post_signed(
+        $cache_key = 'paylink_status_' . substr(hash('sha256', $this->base_url . '|' . $this->public_token . '|' . (string) $invoice_id), 0, 32);
+        $cached    = get_transient($cache_key);
+
+        if (is_array($cached) && !empty($cached['ok'])) {
+            return $cached;
+        }
+
+        $result = $this->post_signed(
             self::CHECK_STATUS_ENDPOINT,
             self::OPERATION_CHECK_STATUS,
             array('invoice_id' => (string) $invoice_id)
         );
+
+        if (!empty($result['ok'])) {
+            set_transient($cache_key, $result, self::CHECK_STATUS_CACHE_TTL);
+        }
+
+        return $result;
     }
 
     /**
