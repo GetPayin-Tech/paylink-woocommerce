@@ -249,7 +249,7 @@ class Paylink_Updater {
      * digest against the value in the manifest before WordPress unpacks it.
      *
      * If the manifest doesn't include a `signature_sha256`, this falls back to
-     * WordPress's default download behaviour (no integrity check beyond TLS).
+     * WordPress's default download behavior (no integrity check beyond TLS).
      *
      * @param mixed       $reply    Default reply (false to use core's downloader).
      * @param string      $package  The package URL.

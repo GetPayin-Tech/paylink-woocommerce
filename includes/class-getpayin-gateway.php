@@ -36,7 +36,10 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const API_ENDPOINT_LIVE     = 'https://pay.getpayin.com';
     const API_ENDPOINT_TEST     = 'https://pay.getpayin.com';
     const LOG_SOURCE            = 'paylink';
-    const PROCESS_LOCK_TTL      = 30; // seconds — prevents double-clicks creating two invoices.
+    /**
+     * Seconds a checkout lock holds, so a double click cannot create two invoices.
+     */
+    const PROCESS_LOCK_TTL      = 30;
     const SUPPORT_EMAIL         = 'support@getpayin.com';
     const LOGIN_URL             = 'https://pay.getpayin.com/login';
     const RETURN_ROUTE          = 'paylink_return';
@@ -50,7 +53,10 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const META_CARD_REQUEST     = '_paylink_card_request';
     const META_CARD_RESENDS     = '_paylink_card_resends';
     const CARD_RESEND_HOOK      = 'paylink_resend_card_charge';
-    const CARD_RESEND_DELAY     = 300; // seconds before the first background resend; doubles each time.
+    /**
+     * Seconds before the first background resend of a card charge; it doubles each time.
+     */
+    const CARD_RESEND_DELAY     = 300;
     const CARD_RESEND_MAX       = 5;
 
     /**
