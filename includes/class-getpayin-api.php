@@ -896,8 +896,9 @@ class Paylink_Api {
     /**
      * JSON-encode a payload for logging with sensitive keys redacted, at any depth.
      *
-     * Secrets (signatures, tokens, the card token, the step-up page and its access token) keep
-     * only their first and last four characters. For an answer from GetPayIn the personal data
+     * Secrets (signatures, tokens, the card token, the step-up page and its access token, the
+     * auth code, the return state and the `state` of a return URL) keep only their first and
+     * last four characters. For an answer from GetPayIn the personal data
      * of a customer (name, email, phone) is replaced as a whole.
      *
      * @param array $payload  Payload.
@@ -922,7 +923,7 @@ class Paylink_Api {
      * @return array
      */
     private function redact_fields(array $payload, $personal) {
-        $sensitive = array('signature', 'signature_v2', 'token', 'hash_token', 'public_token', 'authorization', 'card_token', 'access_token', 'step_up_url', 'authentication_transaction_id');
+        $sensitive = array('signature', 'signature_v2', 'token', 'hash_token', 'public_token', 'authorization', 'card_token', 'access_token', 'step_up_url', 'authentication_transaction_id', 'auth_code', 'state', 'return_state');
         $private   = array('first_name', 'last_name', 'email', 'phone');
         $copy      = array();
 
@@ -932,18 +933,46 @@ class Paylink_Api {
             if (is_array($value)) {
                 $copy[$key] = $this->redact_fields($value, $personal);
             } elseif (in_array($name, $sensitive, true) && is_string($value) && $value !== '') {
-                $length     = strlen($value);
-                $copy[$key] = $length <= 8
-                    ? str_repeat('*', $length)
-                    : substr($value, 0, 4) . str_repeat('*', $length - 8) . substr($value, -4);
+                $copy[$key] = $this->mask_secret($value);
             } elseif ($personal && in_array($name, $private, true) && is_scalar($value) && (string) $value !== '') {
                 $copy[$key] = '[redacted]';
+            } elseif (is_string($value) && stripos($value, 'state=') !== false) {
+                $copy[$key] = $this->mask_state_in_url($value);
             } else {
                 $copy[$key] = $value;
             }
         }
 
         return $copy;
+    }
+
+    /**
+     * A secret cut down to its first and last four characters; a short one is all stars.
+     *
+     * @param string $value Secret.
+     * @return string
+     */
+    private function mask_secret($value) {
+        $length = strlen($value);
+
+        return $length <= 8
+            ? str_repeat('*', $length)
+            : substr($value, 0, 4) . str_repeat('*', $length - 8) . substr($value, -4);
+    }
+
+    /**
+     * Mask the value of a `state` query parameter inside a URL, as the return link of a saved
+     * card charge carries one.
+     *
+     * @param string $value Text that may hold a URL.
+     * @return string
+     */
+    private function mask_state_in_url($value) {
+        $masked = preg_replace_callback('/([?&]state=)([^&#\s"]+)/i', function ($found) {
+            return $found[1] . $this->mask_secret($found[2]);
+        }, $value);
+
+        return is_string($masked) ? $masked : $value;
     }
 
     /**

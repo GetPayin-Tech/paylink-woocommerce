@@ -91,4 +91,26 @@ class LogRedactionTest extends GatewayTestCase {
         }
         $this->assertStringContainsString('cust_1', $logged);
     }
+
+    /**
+     * The auth code of a status answer, the return state of a checkout and the state inside a
+     * saved card's return URL are masked in the log.
+     */
+    public function test_auth_code_and_return_states_are_masked_in_the_log() {
+        $GLOBALS['paylink_test']['http_next'][] = array('code' => 200, 'body' => json_encode(array('success' => true, 'data' => array('invoice_id' => 1, 'paid_status' => 'PAID', 'auth_code' => 'AUTHSECRET99'))));
+        $GLOBALS['paylink_test']['http_next'][] = array('code' => 200, 'body' => json_encode(array('success' => true, 'data' => array('checkout_url' => 'https://x.example.test', 'invoice_id' => 2))));
+        $GLOBALS['paylink_test']['http_next'][] = array('code' => 201, 'body' => json_encode(array('success' => true, 'data' => array('invoice_id' => 3, 'paid_status' => 'PAID'))));
+
+        $logged = $this->logged(static function ($api) {
+            $api->check_status('1');
+            $api->create_checkout(array('order_amount' => '10.00', 'currency' => 'EGP'), array('return_state' => 'RETURNSTATESECRET1234'), 'k1');
+            $api->token_charge(array('card_token' => 'tok_abc', 'authentication_return_url' => 'https://shop.test/?wc-api=paylink_card_return&order=7&state=CARDSTATESECRET5678'), 'k2');
+        });
+
+        foreach (array('AUTHSECRET99', 'RETURNSTATESECRET1234', 'CARDSTATESECRET5678') as $secret) {
+            $this->assertStringNotContainsString($secret, $logged);
+        }
+        $this->assertStringContainsString('paylink_card_return', $logged);
+        $this->assertStringContainsString('order=7', $logged);
+    }
 }
