@@ -97,13 +97,16 @@ class RefundRetryTest extends GatewayTestCase {
     }
 
     /**
-     * A refusal clears the record: the next refund of that amount is a new request, and the
-     * marker of the refused one does not swallow a dashboard refund.
+     * A refusal removes the marker, so it cannot swallow a dashboard refund of the same amount.
+     * The key stays: GetPayIn left nothing behind for a refused refund, and a repeat of one that
+     * went through is answered "already processed", so the next try reuses it.
      */
-    public function test_a_refusal_clears_the_record_and_the_marker() {
-        $this->paid_order();
+    public function test_a_refusal_removes_the_marker_and_keeps_the_key() {
+        $order = $this->paid_order();
         $this->answers(422);
         $this->gateway()->process_refund(10, 50, '');
+
+        $this->assertSame(array(), $order->meta_values(WC_Gateway_Paylink::META_OWN_REFUNDS));
 
         $this->refunded('50.00');
         $this->assertCount(1, $GLOBALS['paylink_test']['refunds'], 'a dashboard refund of the same amount is booked');
@@ -111,7 +114,47 @@ class RefundRetryTest extends GatewayTestCase {
         $this->answers(200);
         $this->gateway()->process_refund(10, 50, '');
 
-        $this->assertNotSame($this->key(0), $this->key(1));
+        $this->assertSame($this->key(0), $this->key(1));
+        $this->assertSame(array(), $order->meta_values(WC_Gateway_Paylink::META_PENDING_REFUNDS));
+    }
+
+    /**
+     * A rate limit, a conflict and the "operation in progress" refusal say nothing about the
+     * refund: the key stays and the marker stays, so the retry is the same refund.
+     *
+     * @dataProvider unsettled_answers
+     * @param int    $code    HTTP status.
+     * @param string $message Message of the answer.
+     */
+    public function test_an_unsettled_refusal_keeps_the_key_and_the_marker($code, $message) {
+        $order = $this->paid_order();
+        $this->answers(new WP_Error('http_request_failed', 'cURL error 28'));
+        $this->gateway()->process_refund(10, 50, '');
+
+        $GLOBALS['paylink_test']['http_next'][] = array('code' => $code, 'body' => json_encode(array('success' => false, 'message' => $message)));
+        $this->gateway()->process_refund(10, 50, '');
+
+        $this->assertCount(1, $order->meta_values(WC_Gateway_Paylink::META_OWN_REFUNDS));
+        $this->assertCount(1, $order->meta_values(WC_Gateway_Paylink::META_PENDING_REFUNDS));
+
+        $this->answers(200);
+        $this->gateway()->process_refund(10, 50, '');
+
+        $this->assertSame($this->key(0), $this->key(1));
+        $this->assertSame($this->key(0), $this->key(2));
+    }
+
+    /**
+     * Answers that leave a refund unsettled.
+     *
+     * @return array
+     */
+    public function unsettled_answers() {
+        return array(
+            'rate limit'     => array(429, 'Too many requests. Please slow down and retry shortly.'),
+            'unconfirmed'    => array(409, 'This refund was already sent to the bank but could not be confirmed'),
+            'in progress'    => array(422, 'Another operation is in progress for this invoice.'),
+        );
     }
 
     /**

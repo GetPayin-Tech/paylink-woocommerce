@@ -2066,10 +2066,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * request carries an Idempotency-Key that is stored on the order, with the amount, before the
      * call. When the answer is lost (a timeout, a dropped connection, a server error) the record
      * stays, and the next refund of the same amount reuses its key, so GetPayIn answers with the
-     * first refund instead of taking the money out twice. A definite answer clears the record,
-     * and so does the passing of a day. The plugin's own `invoice.refunded` webhook is expected
-     * from the moment the call is made, so it is not recorded a second time whether it arrives
-     * before or after the reply.
+     * first refund instead of taking the money out twice. The record also stays after a refusal,
+     * since a refused refund leaves nothing behind at GetPayIn and a repeat of one that went
+     * through is answered "Refund already processed."; it ends with a success or after a day.
+     * The plugin's own `invoice.refunded` webhook is expected from the moment the call is made,
+     * so it is not recorded a second time whether it arrives before or after the reply. The
+     * expectation ends when GetPayIn refuses the refund, so it cannot swallow a dashboard refund.
      *
      * @param int        $order_id Order ID.
      * @param float|null $amount   Amount to refund.
@@ -2098,9 +2100,10 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         if ($key === '') {
             $key = 'wc_refund_' . (int) $order_id . '_' . substr(hash('sha256', $invoice_id . '|' . $formatted . '|' . wp_generate_password(32, false, false)), 0, 16);
             $order->add_meta_data(self::META_PENDING_REFUNDS, $formatted . '|' . $key . '|' . time(), false);
-            $order->add_meta_data(self::META_OWN_REFUNDS, $formatted . '|' . time(), false);
-            $order->save();
         }
+
+        $this->ensure_own_refund($order, $formatted);
+        $order->save();
 
         $result = $this->api()->refund($invoice_id, $formatted, $key);
 
@@ -2109,7 +2112,6 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             $this->log(sprintf('Refund of %s for order #%d failed: %s', $formatted, $order->get_id(), $error), 'error');
 
             if ($this->refund_answer_is_definite($result)) {
-                $this->forget_pending_refund($order, $formatted);
                 $this->take_own_refund($order, $formatted);
                 $order->save();
             }
@@ -2182,8 +2184,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * Forget the pending refund of this amount: GetPayIn gave a definite answer, so its key is
-     * not needed again.
+     * Forget the pending refund of this amount: GetPayIn accepted it, so its key is not needed
+     * again.
      *
      * @param WC_Order $order  Order instance.
      * @param string   $amount Refund amount, two decimals.
@@ -2232,15 +2234,41 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
     /**
      * Whether a failed refund call got an answer from GetPayIn that settles it: a refusal, not
-     * a lost connection, a timeout or a server error, where the refund may have been taken.
+     * a lost connection, a timeout, a server error, a rate limit (429), a conflict (409) or the
+     * 422 that says another operation is in progress, where the refund may have been taken or
+     * may still be taken.
      *
      * @param array $result Result of Paylink_Api::refund().
      * @return bool
      */
     private function refund_answer_is_definite(array $result) {
-        $status = isset($result['status']) ? (int) $result['status'] : 0;
+        $status  = isset($result['status']) ? (int) $result['status'] : 0;
+        $message = isset($result['error']) && is_string($result['error']) ? $result['error'] : '';
 
-        return $status >= 400 && $status < 500 && $status !== 408;
+        if ($status < 400 || $status >= 500 || in_array($status, array(408, 409, 429), true)) {
+            return false;
+        }
+
+        return stripos($message, 'in progress') === false;
+    }
+
+    /**
+     * Make sure one own-refund marker of this amount is on the order, so the webhook of the
+     * refund about to be sent is told from a dashboard refund. A repeat that reuses its key adds
+     * one only when the earlier marker was used or removed.
+     *
+     * @param WC_Order $order  Order instance.
+     * @param string   $amount Refund amount, two decimals.
+     * @return void
+     */
+    private function ensure_own_refund($order, $amount) {
+        foreach ($this->fresh_refund_records($order, self::META_OWN_REFUNDS) as $parts) {
+            if ($parts[0] === $amount) {
+                return;
+            }
+        }
+
+        $order->add_meta_data(self::META_OWN_REFUNDS, $amount . '|' . time(), false);
     }
 
     /**
