@@ -1,0 +1,661 @@
+<?php
+/**
+ * Saved cards: saving a card from a verified notification, paying with it, the bank's
+ * confirmation, and revoking it.
+ *
+ * @package GetPayIn_WooCommerce
+ */
+
+/**
+ * The saved card flow of the gateway.
+ */
+class SavedCardsTest extends GatewayTestCase {
+
+    /**
+     * The gateway with Let shoppers save a card on.
+     *
+     * @param bool $enabled Whether the setting is on.
+     * @return WC_Gateway_Paylink
+     */
+    private function card_gateway($enabled = true) {
+        $gateway               = $this->gateway();
+        $gateway->saved_cards  = $enabled;
+        $gateway->send_own_urls = false;
+
+        return $gateway;
+    }
+
+    /**
+     * An order of user 42, registered so the gateway can find it.
+     *
+     * @param int $id Order id.
+     * @return WC_Order
+     */
+    private function order_of_user($id = 7) {
+        $order              = new WC_Order($id);
+        $order->customer_id = 42;
+        $GLOBALS['paylink_test']['orders'][] = $order;
+
+        return $order;
+    }
+
+    /**
+     * A saved card of a user.
+     *
+     * @param int    $id      Token id.
+     * @param int    $user_id User id.
+     * @param string $gateway Gateway id.
+     * @return WC_Payment_Token_CC
+     */
+    private function saved_token($id = 3, $user_id = 42, $gateway = 'paylink') {
+        $token = new WC_Payment_Token_CC();
+        $token->set_id($id);
+        $token->set_token('tok_abc');
+        $token->set_gateway_id($gateway);
+        $token->set_user_id($user_id);
+        $token->save();
+
+        return $token;
+    }
+
+    /**
+     * A queued API answer.
+     *
+     * @param int   $code HTTP status.
+     * @param array $body Decoded JSON body.
+     * @return void
+     */
+    private function queue($code, array $body) {
+        $GLOBALS['paylink_test']['http_next'][] = array('code' => $code, 'body' => json_encode($body));
+    }
+
+    /**
+     * The decoded JSON body of a recorded request.
+     *
+     * @param int $index Position among the recorded requests.
+     * @return array
+     */
+    private function body($index) {
+        return json_decode($GLOBALS['paylink_test']['http'][$index]['args']['body'], true);
+    }
+
+    /**
+     * Paths of the recorded requests.
+     *
+     * @return string[]
+     */
+    private function paths() {
+        return array_map(static function ($call) {
+            return parse_url($call['url'], PHP_URL_PATH);
+        }, $GLOBALS['paylink_test']['http']);
+    }
+
+    /**
+     * The fields of a verified card_token.created webhook for invoice 501.
+     *
+     * @param array $override Fields that differ.
+     * @return array
+     */
+    private function created_webhook(array $override = array()) {
+        $signed = array_merge(array(
+            'success'            => '1',
+            'invoice_id'         => '501',
+            'invoice_status'     => 'UNPAID',
+            'message'            => 'Card saved.',
+            'external_reference' => '7',
+            'tokenization_id'    => 'tkz_1',
+            'card_token'         => 'tok_new',
+            'card_brand'         => 'VISA',
+            'card_last4'         => '4242',
+            'card_exp_month'     => '9',
+            'card_exp_year'      => '2031',
+        ), $override);
+
+        return $signed + array(
+            'event'        => 'card_token.created',
+            'signature_v2' => Paylink_Signature::v2('webhook', $signed + array('event' => 'card_token.created'), self::HASH_TOKEN),
+        );
+    }
+
+    /**
+     * Run a webhook payload through verification and the order update, as the handler does.
+     *
+     * @param WC_Gateway_Paylink $gateway Gateway.
+     * @param array              $payload Webhook fields.
+     * @return bool Whether the payload verified.
+     */
+    private function deliver($gateway, array $payload) {
+        $normalized = $this->call($gateway, 'verified_callback', array($payload, 'webhook'));
+
+        if ($normalized === null) {
+            return false;
+        }
+
+        $this->call($gateway, 'process_webhook_payment', array($normalized));
+
+        return true;
+    }
+
+    /**
+     * An order whose checkout asked for the card to be kept.
+     *
+     * @return WC_Order
+     */
+    private function tokenizing_order() {
+        $order = $this->order_with_invoice(7, '501');
+        $order->customer_id = 42;
+        $order->update_meta_data(WC_Gateway_Paylink::META_TOKENIZE, '1');
+
+        return $order;
+    }
+
+    /**
+     * With the setting off the gateway does not declare tokenization and sends no tokenize.
+     */
+    public function test_the_setting_is_off_by_default() {
+        $_POST['wc-paylink-new-payment-method'] = '1';
+        $order                                   = new WC_Order(7);
+        $order->customer_id                      = 42;
+
+        $fields = $this->call($this->card_gateway(false), 'build_checkout_fields', array($order));
+
+        $this->assertArrayNotHasKey('tokenize', $fields['unsigned']);
+        $this->assertFalse($this->card_gateway(false)->saved_cards_enabled());
+    }
+
+    /**
+     * Ticking Save card sends tokenize and the wording the shopper agreed to, outside the
+     * signature.
+     */
+    public function test_save_card_sends_tokenize_with_the_consent_text() {
+        $_POST['wc-paylink-new-payment-method'] = '1';
+        $order                                   = new WC_Order(7);
+        $order->customer_id                      = 42;
+
+        $fields = $this->call($this->card_gateway(), 'build_checkout_fields', array($order));
+
+        $this->assertSame('1', $fields['unsigned']['tokenize']);
+        $this->assertSame(WC_Gateway_Paylink::save_card_consent_text(), $fields['unsigned']['tokenization_consent_text']);
+        $this->assertArrayNotHasKey('tokenize', $fields['signed']);
+    }
+
+    /**
+     * No tokenize without the box, for a guest, or in authorize mode.
+     */
+    public function test_tokenize_is_not_sent_without_the_box_for_a_guest_or_in_authorize_mode() {
+        $order              = new WC_Order(7);
+        $order->customer_id = 42;
+
+        $this->assertArrayNotHasKey('tokenize', $this->call($this->card_gateway(), 'build_checkout_fields', array($order))['unsigned']);
+
+        $_POST['wc-paylink-new-payment-method'] = '1';
+        $guest                                   = new WC_Order(8);
+
+        $this->assertArrayNotHasKey('tokenize', $this->call($this->card_gateway(), 'build_checkout_fields', array($guest))['unsigned']);
+
+        $authorize               = $this->card_gateway();
+        $authorize->payment_mode = 'authorize';
+
+        $this->assertArrayNotHasKey('tokenize', $this->call($authorize, 'build_checkout_fields', array($order))['unsigned']);
+    }
+
+    /**
+     * A verified card_token.created notification becomes a saved card of the shopper, with the
+     * brand, last four digits and expiry, and leaves the order status alone.
+     */
+    public function test_a_verified_notification_saves_the_card() {
+        $order = $this->tokenizing_order();
+
+        $this->assertTrue($this->deliver($this->card_gateway(), $this->created_webhook()));
+
+        $saved = $GLOBALS['paylink_test']['tokens'][0];
+
+        $this->assertSame('tok_new', $saved->get_token());
+        $this->assertSame('paylink', $saved->get_gateway_id());
+        $this->assertSame(42, $saved->get_user_id());
+        $this->assertSame('visa', $saved->get_card_type());
+        $this->assertSame('4242', $saved->get_last4());
+        $this->assertSame('09', $saved->get_expiry_month());
+        $this->assertSame('2031', $saved->get_expiry_year());
+        $this->assertSame('pending', $order->get_status());
+    }
+
+    /**
+     * A two-digit year is read as 20YY.
+     */
+    public function test_a_two_digit_year_is_read_as_20yy() {
+        $this->tokenizing_order();
+
+        $this->deliver($this->card_gateway(), $this->created_webhook(array('card_exp_year' => '31')));
+
+        $this->assertSame('2031', $GLOBALS['paylink_test']['tokens'][0]->get_expiry_year());
+    }
+
+    /**
+     * A notification repeated does not save the card twice.
+     */
+    public function test_the_same_token_is_saved_once() {
+        $this->tokenizing_order();
+        $gateway = $this->card_gateway();
+
+        $this->deliver($gateway, $this->created_webhook());
+        $this->deliver($gateway, $this->created_webhook());
+
+        $this->assertCount(1, $GLOBALS['paylink_test']['tokens']);
+    }
+
+    /**
+     * A notification with a wrong signature is refused before anything is read from it.
+     */
+    public function test_an_unverified_notification_saves_nothing() {
+        $this->tokenizing_order();
+        $payload               = $this->created_webhook();
+        $payload['card_token'] = 'tok_other';
+
+        $this->assertFalse($this->deliver($this->card_gateway(), $payload));
+        $this->assertSame(array(), $GLOBALS['paylink_test']['tokens']);
+    }
+
+    /**
+     * A card is kept only when the order's checkout asked for it.
+     */
+    public function test_a_card_nobody_asked_to_keep_is_not_saved() {
+        $order              = $this->order_with_invoice(7, '501');
+        $order->customer_id = 42;
+
+        $this->deliver($this->card_gateway(), $this->created_webhook());
+
+        $this->assertSame(array(), $GLOBALS['paylink_test']['tokens']);
+    }
+
+    /**
+     * A guest's order saves nothing, and neither does a notification that does not describe
+     * the card, or a store with the setting off.
+     */
+    public function test_no_card_is_saved_for_a_guest_an_unknown_card_or_with_the_setting_off() {
+        $order = $this->tokenizing_order();
+
+        $order->customer_id = 0;
+        $this->deliver($this->card_gateway(), $this->created_webhook());
+
+        $order->customer_id = 42;
+        $this->deliver($this->card_gateway(), $this->created_webhook(array('card_last4' => '')));
+        $this->deliver($this->card_gateway(), $this->created_webhook(array('card_exp_month' => '13')));
+        $this->deliver($this->card_gateway(false), $this->created_webhook());
+
+        $this->assertSame(array(), $GLOBALS['paylink_test']['tokens']);
+    }
+
+    /**
+     * The card_token on the browser return link is not signed, so it is never kept.
+     */
+    public function test_the_token_on_the_return_link_is_ignored() {
+        $this->tokenizing_order();
+        $fields = array('success' => '1', 'invoice_id' => '501', 'invoice_status' => 'PAID', 'message' => 'm');
+
+        $this->run_return($this->card_gateway(), $fields + array('signature_v2' => Paylink_Signature::v2('redirect', $fields, self::HASH_TOKEN), 'card_token' => 'tok_on_the_link'));
+
+        $this->assertSame(array(), $GLOBALS['paylink_test']['tokens']);
+    }
+
+    /**
+     * Paying with a saved card prepares 3-D Secure, then charges with the reference, the return
+     * URL and an Idempotency-Key of at most 64 characters, and marks the paid order paid.
+     */
+    public function test_paying_with_a_saved_card() {
+        $order = $this->order_of_user();
+        $this->saved_token();
+        $_POST['wc-paylink-payment-token'] = '3';
+
+        $this->queue(200, array('success' => true, 'data' => array('card_token' => 'tok_abc', 'reference_id' => 'ref-99', 'access_token' => 'x', 'device_data_collection_url' => 'https://bank.example.test/ddc')));
+        $this->queue(201, array('success' => true, 'data' => array('invoice_id' => 321, 'paid_status' => 'PAID', 'card_token' => 'tok_abc')));
+
+        $result = $this->card_gateway()->process_payment(7);
+
+        $this->assertSame(array('/api/v2/integration/tokens/authentication/setup', '/api/v2/integration/tokens/charge'), $this->paths());
+        $this->assertSame('success', $result['result']);
+        $this->assertSame($order->get_checkout_order_received_url(), $result['redirect']);
+        $this->assertSame('processing', $order->get_status());
+
+        $charge = $this->body(1);
+        $key    = $GLOBALS['paylink_test']['http'][1]['args']['headers']['Idempotency-Key'];
+
+        $this->assertSame('customer', $charge['initiator']);
+        $this->assertSame('tok_abc', $charge['card_token']);
+        $this->assertSame('100.00', $charge['price']);
+        $this->assertSame('EGP', $charge['currency']);
+        $this->assertSame('Order #7', $charge['product']);
+        $this->assertSame('7', $charge['reference_number']);
+        $this->assertSame('ref-99', $charge['authentication_reference_id']);
+        $this->assertStringStartsWith('https://shop.test/?wc-api=paylink_card_return&order=7&state=', $charge['authentication_return_url']);
+        $this->assertArrayNotHasKey('items', $charge);
+        $this->assertLessThanOrEqual(64, strlen($key));
+        $this->assertStringStartsWith('wc_charge_', $key);
+        $this->assertSame('321', $order->get_meta(WC_Gateway_Paylink::META_INVOICE_ID));
+    }
+
+    /**
+     * The same order and request give the same key; another card or amount gives another.
+     */
+    public function test_the_idempotency_key_follows_the_request() {
+        $gateway = $this->card_gateway();
+        $order   = new WC_Order(7);
+        $signed  = array('card_token' => 'tok_abc', 'price' => '100.00');
+
+        $this->assertSame($this->call($gateway, 'build_charge_idempotency_key', array($order, $signed)), $this->call($gateway, 'build_charge_idempotency_key', array($order, array_reverse($signed, true))));
+        $this->assertNotSame($this->call($gateway, 'build_charge_idempotency_key', array($order, $signed)), $this->call($gateway, 'build_charge_idempotency_key', array($order, array('card_token' => 'tok_abc', 'price' => '101.00'))));
+    }
+
+    /**
+     * When 3-D Secure cannot be prepared the charge goes out without its fields.
+     */
+    public function test_a_failed_setup_still_charges_without_authentication_fields() {
+        $this->order_of_user();
+        $this->saved_token();
+        $_POST['wc-paylink-payment-token'] = '3';
+
+        $this->queue(500, array());
+        $this->queue(201, array('success' => true, 'data' => array('invoice_id' => 321, 'paid_status' => 'PAID')));
+
+        $this->card_gateway()->process_payment(7);
+
+        $this->assertArrayNotHasKey('authentication_reference_id', $this->body(1));
+        $this->assertArrayNotHasKey('authentication_return_url', $this->body(1));
+    }
+
+    /**
+     * A charge the issuer pauses (202) sends the shopper to the step-up route and keeps what
+     * finishing it needs; the order is not paid.
+     */
+    public function test_a_paused_charge_redirects_to_the_step_up_page() {
+        $order = $this->order_of_user();
+        $this->saved_token();
+        $_POST['wc-paylink-payment-token'] = '3';
+
+        $this->queue(200, array('data' => array('reference_id' => 'ref-99')));
+        $this->queue(202, array('success' => false, 'status' => 'requires_authentication', 'message' => 'Authentication required.', 'data' => array('invoice_id' => 321, 'card_token' => 'tok_abc', 'step_up_url' => 'https://bank.example.test/step', 'access_token' => 'jwt-1', 'authentication_transaction_id' => 'txn-5')));
+
+        $result = $this->card_gateway()->process_payment(7);
+
+        $this->assertSame('success', $result['result']);
+        $this->assertSame('https://shop.test/?wc-api=paylink_card_stepup&order=7&key=wc_order_key7', $result['redirect']);
+        $this->assertSame('pending', $order->get_status());
+        $this->assertSame('321', $order->get_meta(WC_Gateway_Paylink::META_INVOICE_ID));
+        $this->assertSame('txn-5', json_decode($order->get_meta(WC_Gateway_Paylink::META_CARD_AUTH), true)['authentication_transaction_id']);
+    }
+
+    /**
+     * A 202 without a usable https step-up page is a failure, not a redirect to nowhere.
+     */
+    public function test_a_paused_charge_without_a_step_up_page_fails() {
+        $order = $this->order_of_user();
+        $this->saved_token();
+        $_POST['wc-paylink-payment-token'] = '3';
+
+        $this->queue(200, array('data' => array('reference_id' => 'ref-99')));
+        $this->queue(202, array('data' => array('invoice_id' => 321, 'step_up_url' => 'http://bank.example.test/step', 'access_token' => 'jwt-1', 'authentication_transaction_id' => 'txn-5')));
+
+        $result = $this->card_gateway()->process_payment(7);
+
+        $this->assertSame('failure', $result['result']);
+        $this->assertSame('', $order->get_meta(WC_Gateway_Paylink::META_CARD_AUTH));
+    }
+
+    /**
+     * The step-up page is a form post of the access token and the order to the issuer, shown
+     * once, and only for the order's key.
+     */
+    public function test_the_step_up_page_posts_the_token_once_for_the_right_key() {
+        $order = $this->order_of_user();
+        $this->saved_token();
+        $_POST['wc-paylink-payment-token'] = '3';
+        $this->queue(200, array('data' => array('reference_id' => 'ref-99')));
+        $this->queue(202, array('data' => array('invoice_id' => 321, 'step_up_url' => 'https://bank.example.test/step', 'access_token' => 'jwt-1', 'authentication_transaction_id' => 'txn-5')));
+        $gateway = $this->card_gateway();
+        $gateway->process_payment(7);
+
+        $this->assertNull($this->call($gateway, 'take_card_stepup_page', array($order, 'wrong')));
+
+        $page = $this->call($gateway, 'take_card_stepup_page', array($order, 'wc_order_key7'));
+
+        $this->assertStringContainsString('action="https://bank.example.test/step"', $page);
+        $this->assertStringContainsString('name="JWT" value="jwt-1"', $page);
+        $this->assertStringContainsString('name="MD" value="7"', $page);
+        $this->assertNull($this->call($gateway, 'take_card_stepup_page', array($order, 'wc_order_key7')));
+        $this->assertSame('txn-5', json_decode($order->get_meta(WC_Gateway_Paylink::META_CARD_AUTH), true)['authentication_transaction_id']);
+    }
+
+    /**
+     * An order with a charge waiting for the bank, ready for the shopper's return.
+     *
+     * @return WC_Order
+     */
+    private function waiting_order() {
+        $order = $this->order_of_user();
+        $order->update_meta_data(WC_Gateway_Paylink::META_CARD_AUTH, json_encode(array('invoice_id' => '321', 'step_up_url' => '', 'access_token' => '', 'authentication_transaction_id' => 'txn-5', 'card_token' => 'tok_abc', 'state' => 'ST4TE')));
+
+        return $order;
+    }
+
+    /**
+     * Run the issuer's return and report the redirect.
+     *
+     * @param WC_Gateway_Paylink $gateway Gateway.
+     * @param string             $state   State on the return URL.
+     * @return string Redirect URL.
+     */
+    private function run_card_return($gateway, $state = 'ST4TE') {
+        $_GET = array('order' => '7', 'state' => $state);
+
+        try {
+            $gateway->handle_card_return();
+        } catch (Paylink_Test_Redirect $redirect) {
+            return $redirect->getMessage();
+        }
+
+        $this->fail('The card return did not redirect.');
+    }
+
+    /**
+     * The return finishes the charge with the stored transaction id and pays the order on
+     * GetPayIn's answer.
+     */
+    public function test_the_return_completes_the_charge_and_pays_the_order() {
+        $order = $this->waiting_order();
+        $this->queue(200, array('success' => true, 'data' => array('invoice_id' => 321, 'paid_status' => 'PAID', 'card_token' => 'tok_abc')));
+        $_POST = array('TransactionId' => 'posted-and-ignored');
+
+        $redirect = $this->run_card_return($this->card_gateway());
+        $body     = $this->body(0);
+
+        $this->assertSame('/api/v2/integration/tokens/authentication/complete', $this->paths()[0]);
+        $this->assertSame('txn-5', $body['authentication_transaction_id']);
+        $this->assertSame('321', $body['invoice_id']);
+        $this->assertSame('tok_abc', $body['card_token']);
+        $this->assertSame('processing', $order->get_status());
+        $this->assertSame($order->get_checkout_order_received_url(), $redirect);
+        $this->assertSame('', $order->get_meta(WC_Gateway_Paylink::META_CARD_AUTH));
+    }
+
+    /**
+     * A return with another state is refused and calls nothing.
+     */
+    public function test_a_return_with_the_wrong_state_is_refused() {
+        $order = $this->waiting_order();
+
+        $this->run_card_return($this->card_gateway(), 'forged');
+
+        $this->assertSame(array(), $GLOBALS['paylink_test']['http']);
+        $this->assertSame('pending', $order->get_status());
+    }
+
+    /**
+     * A refused completion fails the attempt and sends the shopper back to pay again.
+     */
+    public function test_a_refused_completion_fails_the_order() {
+        $order = $this->waiting_order();
+        $this->queue(422, array('success' => false, 'message' => 'Authentication failed.', 'reason_code' => '476'));
+
+        $redirect = $this->run_card_return($this->card_gateway());
+
+        $this->assertSame('failed', $order->get_status());
+        $this->assertSame($order->get_checkout_payment_url(true), $redirect);
+        $this->assertSame('', $order->get_meta(WC_Gateway_Paylink::META_CARD_AUTH));
+    }
+
+    /**
+     * No answer leaves the charge open for another return and does not fail the order.
+     */
+    public function test_an_unanswered_completion_keeps_the_charge_open() {
+        $order = $this->waiting_order();
+        $this->queue(500, array());
+
+        $this->run_card_return($this->card_gateway());
+
+        $this->assertSame('pending', $order->get_status());
+        $this->assertNotSame('', $order->get_meta(WC_Gateway_Paylink::META_CARD_AUTH));
+        $this->assertTrue($order->has_note('Do not take another payment'));
+    }
+
+    /**
+     * An order already paid goes to the thank-you page without another call.
+     */
+    public function test_a_return_for_a_paid_order_makes_no_call() {
+        $order = $this->waiting_order();
+        $order->payment_complete('321');
+
+        $redirect = $this->run_card_return($this->card_gateway());
+
+        $this->assertSame(array(), $GLOBALS['paylink_test']['http']);
+        $this->assertSame($order->get_checkout_order_received_url(), $redirect);
+    }
+
+    /**
+     * A declined charge shows GetPayIn's reason and does not mark the order failed.
+     */
+    public function test_a_declined_charge_shows_the_reason() {
+        $order = $this->order_of_user();
+        $this->saved_token();
+        $_POST['wc-paylink-payment-token'] = '3';
+        $this->queue(200, array('data' => array('reference_id' => 'ref-99')));
+        $this->queue(422, array('success' => false, 'message' => 'Insufficient funds.', 'reason_code' => '51'));
+
+        $result = $this->card_gateway()->process_payment(7);
+
+        $this->assertSame('failure', $result['result']);
+        $this->assertStringContainsString('Insufficient funds.', $result['messages']);
+        $this->assertSame('pending', $order->get_status());
+    }
+
+    /**
+     * A 422 under idempotency_key is not a decline: the shopper is told not to pay again.
+     */
+    public function test_a_422_under_idempotency_key_is_not_treated_as_a_decline() {
+        $order = $this->order_of_user();
+        $this->saved_token();
+        $_POST['wc-paylink-payment-token'] = '3';
+        $this->queue(200, array('data' => array('reference_id' => 'ref-99')));
+        $this->queue(422, array('message' => 'The given data was invalid.', 'errors' => array('idempotency_key' => array('This Idempotency-Key was already used with a different request.'))));
+
+        $result = $this->card_gateway()->process_payment(7);
+
+        $this->assertSame('failure', $result['result']);
+        $this->assertStringContainsString('do not pay again', strtolower($result['messages']));
+        $this->assertSame('pending', $order->get_status());
+        $this->assertTrue($order->has_note('Do not take another payment'));
+    }
+
+    /**
+     * No answer to the charge is unknown, not a decline.
+     */
+    public function test_no_answer_to_the_charge_is_held() {
+        $order = $this->order_of_user();
+        $this->saved_token();
+        $_POST['wc-paylink-payment-token'] = '3';
+        $this->queue(200, array('data' => array('reference_id' => 'ref-99')));
+        $GLOBALS['paylink_test']['http_next'][] = new WP_Error('timeout', 'cURL error 28');
+
+        $result = $this->card_gateway()->process_payment(7);
+
+        $this->assertSame('failure', $result['result']);
+        $this->assertStringContainsString('do not pay again', strtolower($result['messages']));
+        $this->assertSame('pending', $order->get_status());
+    }
+
+    /**
+     * A card of another shopper, of another gateway, or a new payment method never charges a
+     * saved card.
+     */
+    public function test_only_the_shoppers_own_card_can_be_charged() {
+        $this->order_of_user();
+        $this->saved_token(3, 99);
+        $this->saved_token(4, 42, 'other');
+        $gateway = $this->card_gateway();
+        $order   = new WC_Order(7);
+        $order->customer_id = 42;
+
+        $_POST['wc-paylink-payment-token'] = '3';
+        $this->assertNull($this->call($gateway, 'posted_saved_token', array($order)));
+
+        $_POST['wc-paylink-payment-token'] = '4';
+        $this->assertNull($this->call($gateway, 'posted_saved_token', array($order)));
+
+        $_POST['wc-paylink-payment-token'] = 'new';
+        $this->assertNull($this->call($gateway, 'posted_saved_token', array($order)));
+
+        $this->saved_token(5, 42);
+        $_POST['wc-paylink-payment-token'] = '5';
+        $this->assertNotNull($this->call($gateway, 'posted_saved_token', array($order)));
+        $this->assertNull($this->call($this->card_gateway(false), 'posted_saved_token', array($order)));
+    }
+
+    /**
+     * Deleting a saved card revokes it at GetPayIn; another gateway's token is left alone and a
+     * refused revoke does not raise.
+     */
+    public function test_deleting_a_saved_card_revokes_it() {
+        $gateway = $this->card_gateway();
+
+        $gateway->revoke_deleted_card(3, $this->saved_token(3));
+        $gateway->revoke_deleted_card(4, $this->saved_token(4, 42, 'other'));
+
+        $this->assertSame(array('/api/v2/integration/tokens/revoke'), $this->paths());
+        $this->assertSame('tok_abc', $this->body(0)['card_token']);
+
+        $this->queue(403, array('success' => false, 'message' => 'Card tokenization is not enabled for your account.'));
+        $gateway->revoke_deleted_card(3, $this->saved_token(3));
+
+        $this->assertCount(2, $GLOBALS['paylink_test']['http']);
+    }
+
+    /**
+     * When GetPayIn cannot keep cards for the account, the checkout is sent again without
+     * tokenize rather than failing.
+     */
+    public function test_a_refused_tokenize_is_retried_without_it() {
+        $_POST['wc-paylink-new-payment-method'] = '1';
+        $this->order_of_user();
+        $this->queue(403, array('success' => false, 'code' => 'tokenize_disabled', 'message' => 'Card tokenization is not enabled for your account.'));
+        $this->queue(200, array('data' => array('checkout_url' => 'https://pay.example.test/c/1', 'invoice_id' => 55, 'expires_at' => 'x')));
+
+        $order  = $GLOBALS['paylink_test']['orders'][0];
+        $result = $this->card_gateway()->process_payment(7);
+
+        $this->assertSame('success', $result['result']);
+        $this->assertStringContainsString('name="tokenize"', $GLOBALS['paylink_test']['http'][0]['args']['body']);
+        $this->assertStringNotContainsString('name="tokenize"', $GLOBALS['paylink_test']['http'][1]['args']['body']);
+        $this->assertSame('', $order->get_meta(WC_Gateway_Paylink::META_TOKENIZE));
+    }
+
+    /**
+     * A saved card charge's failure webhook fails an unpaid order.
+     */
+    public function test_a_charge_failed_notification_fails_the_order() {
+        $order  = $this->order_with_invoice(7, '501');
+        $signed = array('success' => '0', 'invoice_id' => '501', 'invoice_status' => 'UNPAID', 'message' => 'Declined.');
+
+        $this->deliver($this->card_gateway(), $signed + array('event' => 'card_token.charge_failed', 'signature_v2' => Paylink_Signature::v2('webhook', $signed + array('event' => 'card_token.charge_failed'), self::HASH_TOKEN)));
+
+        $this->assertSame('failed', $order->get_status());
+    }
+}

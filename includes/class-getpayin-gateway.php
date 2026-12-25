@@ -14,6 +14,8 @@ if (!defined('ABSPATH')) {
  */
 class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
+    use Paylink_Saved_Cards;
+
     const GATEWAY_ID            = 'paylink';
     const TEXT_DOMAIN           = 'paylink-woocommerce';
     const META_INVOICE_ID       = '_paylink_invoice_id';
@@ -36,6 +38,10 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const LOGIN_URL             = 'https://pay.getpayin.com/login';
     const RETURN_ROUTE          = 'paylink_return';
     const WEBHOOK_ROUTE         = 'paylink_webhook';
+    const CARD_RETURN_ROUTE     = 'paylink_card_return';
+    const CARD_STEPUP_ROUTE     = 'paylink_card_stepup';
+    const META_CARD_AUTH        = '_paylink_card_authentication';
+    const META_TOKENIZE         = '_paylink_tokenize';
 
     /**
      * Words of the message GetPayIn gives a payment it is still checking with the bank: the
@@ -130,6 +136,13 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     public $send_products;
 
     /**
+     * Whether shoppers may save a card and pay with it later.
+     *
+     * @var bool
+     */
+    public $saved_cards;
+
+    /**
      * Lazily-built API client.
      *
      * @var Paylink_Api|null
@@ -195,11 +208,19 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         $this->send_own_urls        = $this->get_option('send_own_urls', 'yes') === 'yes';
         $this->link_customers       = $this->get_option('link_customers') === 'yes';
         $this->send_products        = $this->get_option('send_products') === 'yes';
+        $this->saved_cards          = $this->get_option('saved_cards') === 'yes';
+
+        if ($this->saved_cards_enabled()) {
+            $this->supports[] = 'tokenization';
+        }
 
         add_action('woocommerce_update_options_payment_gateways_' . $this->id, array($this, 'process_admin_options'));
         add_action('woocommerce_api_paylink_webhook', array($this, 'handle_webhook'));
         add_action('woocommerce_api_paylink_return', array($this, 'handle_payment_return'));
         add_action('woocommerce_api_paylink_health', array($this, 'handle_health_check'));
+        add_action('woocommerce_api_' . self::CARD_RETURN_ROUTE, array($this, 'handle_card_return'));
+        add_action('woocommerce_api_' . self::CARD_STEPUP_ROUTE, array($this, 'handle_card_stepup'));
+        add_action('woocommerce_payment_token_deleted', array($this, 'revoke_deleted_card'), 10, 2);
         add_action('admin_notices', array($this, 'maybe_show_webhook_url_notice'));
         add_action('woocommerce_order_status_changed', array($this, 'handle_status_change'), 10, 4);
         add_action('wp_enqueue_scripts', array($this, 'payment_scripts'));
@@ -366,6 +387,14 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 'label'       => __('Send order lines as GetPayIn products', 'paylink-woocommerce'),
                 'default'     => 'no',
                 'description' => __('Saves each product in the order as a product in GetPayIn and sends the order as those products and quantities, so GetPayIn can report on them. Used only when the lines add up to the order total exactly; an order with shipping, fees, coupons or tax on top is sent as a single amount, as before.', 'paylink-woocommerce'),
+                'desc_tip'    => true,
+            ),
+            'saved_cards' => array(
+                'title'       => __('Saved cards', 'paylink-woocommerce'),
+                'type'        => 'checkbox',
+                'label'       => __('Let shoppers save a card', 'paylink-woocommerce'),
+                'default'     => 'no',
+                'description' => __('Logged-in shoppers can keep the card they pay with and pay with it next time, with their bank\'s confirmation when it asks. The card is kept by GetPayIn, never by your store, and deleting it in My account revokes it. Needs saved cards enabled on your GetPayIn account, and works only with the Capture payment action.', 'paylink-woocommerce'),
                 'desc_tip'    => true,
             ),
             'hosted_features_note' => array(
@@ -1364,6 +1393,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             '<div id="paylink-payment-form"><p>%s</p></div>',
             esc_html(self::checkout_notice($embedded))
         );
+
+        $this->render_saved_card_fields();
     }
 
     /**
@@ -1408,7 +1439,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             return $subscription_result;
         }
 
-        $existing_checkout_url = $this->get_reusable_checkout_url($order);
+        $saved_token           = $this->posted_saved_token($order);
+        $existing_checkout_url = $saved_token === null ? $this->get_reusable_checkout_url($order) : '';
         if ($existing_checkout_url) {
             $this->log(sprintf('Reusing existing GetPayIn checkout for order #%d', $order->get_id()));
             return $this->checkout_success_response($order, $existing_checkout_url);
@@ -1423,6 +1455,10 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         set_transient($lock_key, time(), self::PROCESS_LOCK_TTL);
 
         try {
+            if ($saved_token !== null) {
+                return $this->process_saved_card_payment($order, $saved_token);
+            }
+
             $fields = $this->build_checkout_fields($order);
 
             /**
@@ -1506,16 +1542,22 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * Whether GetPayIn refused a checkout because of a record the plugin linked to it: the
-     * `customer_id` (a customer deleted in GetPayIn since it was cached) or the `items`. The
-     * checkout is then sent once more without them.
+     * Whether GetPayIn refused a checkout because of something the plugin added to it: the
+     * `customer_id` (a customer deleted in GetPayIn since it was cached), the `items`, or saving
+     * the card (`tokenize_*` codes, for an account that cannot keep cards). The checkout is then
+     * sent once more without them.
      *
      * @param array $result Failed result of Paylink_Api::create_checkout().
      * @param array $fields Fields that were sent.
      * @return bool
      */
     private function refused_linked_records($result, array $fields) {
-        $signed = isset($fields['signed']) && is_array($fields['signed']) ? $fields['signed'] : array();
+        $signed   = isset($fields['signed']) && is_array($fields['signed']) ? $fields['signed'] : array();
+        $unsigned = isset($fields['unsigned']) && is_array($fields['unsigned']) ? $fields['unsigned'] : array();
+
+        if (isset($unsigned['tokenize']) && isset($result['code']) && strpos((string) $result['code'], 'tokenize_') === 0) {
+            return true;
+        }
 
         if (!isset($signed['customer_id']) && !isset($signed['items'])) {
             return false;
@@ -1714,6 +1756,10 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             'external_reference' => $this->order_reference($order),
             'return_state'       => $this->order_return_state($order),
         );
+        if (!$plain && $this->saved_cards_enabled() && (int) $order->get_customer_id() > 0 && $this->posted_save_card() && !$this->order_is_subscription($order)) {
+            $unsigned['tokenize']                  = '1';
+            $unsigned['tokenization_consent_text'] = self::save_card_consent_text();
+        }
         if ($this->payment_mode === 'authorize') {
             $unsigned['payment_mode'] = 'authorize';
         }
@@ -1823,6 +1869,10 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
         if (!empty($unsigned['return_state'])) {
             $order->update_meta_data(self::META_STATE_PREFIX . $invoice_id, (string) $unsigned['return_state']);
+        }
+
+        if (!empty($unsigned['tokenize'])) {
+            $order->update_meta_data(self::META_TOKENIZE, '1');
         }
     }
 
@@ -2622,6 +2672,16 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             return;
         }
 
+        if (!empty($payload['raw']['card_token'])) {
+            $this->store_card_token($order, $payload['raw']);
+        }
+
+        if (isset($payload['event']) && in_array($payload['event'], array('card_token.created', 'card_token.failed'), true)) {
+            $this->log(sprintf('Card token notification %s handled for order #%d.', $payload['event'], $order->get_id()));
+
+            return;
+        }
+
         $this->update_order_status_from_gateway($order, $status, 'webhook', $invoice_id);
     }
 
@@ -3087,6 +3147,10 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
         if (strtoupper($status) !== 'UNPAID') {
             return $status;
+        }
+
+        if ($event === 'card_token.charge_failed') {
+            return 'failed';
         }
 
         if ($event === 'invoice.authorized') {
