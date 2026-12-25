@@ -26,6 +26,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   now carries a random value for the order (`return_state`), kept on the order, and a
   browser return whose `state` differs is refused. It is an extra check on the link;
   the signature is still what proves the result.
+  The value is saved on the order before the checkout request is sent, so a retry after
+  a failed request keeps the same value and the same Idempotency-Key.
 
 - **Authorize mode captures and releases from the order.** With Payment action set to
   Authorize, moving the held order to Processing or Completed captures the payment

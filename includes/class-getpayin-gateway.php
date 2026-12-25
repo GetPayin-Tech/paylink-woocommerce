@@ -1836,7 +1836,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     /**
      * The random value that comes back on the browser return as `state`. One per order, made on
      * the first checkout and reused afterwards, so a retry of the same checkout keeps its
-     * Idempotency-Key. Letters and digits only, 32 characters (the server allows letters,
+     * Idempotency-Key. The order is saved as soon as the value is made, before the request that
+     * sends it, so a checkout that fails and is tried again finds the same value. Letters and digits only, 32 characters (GetPayIn allows letters,
      * digits, `-` and `_`, up to 128).
      *
      * @param WC_Order $order Order instance.
@@ -1848,6 +1849,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         if ($state === '') {
             $state = (string) wp_generate_password(32, false, false);
             $order->update_meta_data(self::META_RETURN_STATE, $state);
+            $order->save();
         }
 
         return $state;

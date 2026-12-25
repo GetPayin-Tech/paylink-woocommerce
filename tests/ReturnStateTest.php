@@ -56,6 +56,33 @@ class ReturnStateTest extends GatewayTestCase {
     }
 
     /**
+     * The state is saved when it is made, before the init request, so a failed init and a retry
+     * keep the same state and the same Idempotency-Key.
+     */
+    public function test_the_state_is_saved_before_the_init_request_and_survives_a_failed_init() {
+        $order = new WC_Order(7);
+        $GLOBALS['paylink_test']['orders'][] = $order;
+        $GLOBALS['paylink_test']['http_next'][] = array('code' => 503, 'body' => '');
+        $GLOBALS['paylink_test']['http_next'][] = array('code' => 503, 'body' => '');
+        $gateway = $this->gateway(array('send_own_urls' => 'no'));
+        $gateway->send_own_urls = false;
+
+        $result = $gateway->process_payment(7);
+        $state  = $order->get_meta(WC_Gateway_Paylink::META_RETURN_STATE);
+        $saved  = $order->saved;
+        $gateway->process_payment(7);
+
+        $this->assertSame('failure', $result['result']);
+        $this->assertNotSame('', $state);
+        $this->assertGreaterThanOrEqual(1, $saved);
+        $this->assertSame($state, $order->get_meta(WC_Gateway_Paylink::META_RETURN_STATE));
+        $this->assertSame(
+            $GLOBALS['paylink_test']['http'][0]['args']['headers']['Idempotency-Key'],
+            $GLOBALS['paylink_test']['http'][1]['args']['headers']['Idempotency-Key']
+        );
+    }
+
+    /**
      * A second checkout for the same order reuses its state, so a retry keeps its Idempotency-Key.
      */
     public function test_the_state_is_made_once_per_order() {
