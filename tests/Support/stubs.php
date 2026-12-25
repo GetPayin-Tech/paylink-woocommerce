@@ -244,6 +244,10 @@ function paylink_test_http($method, $url, $args) {
 
     $next = array_shift($GLOBALS['paylink_test']['http_next']);
 
+    if ($next instanceof Closure) {
+        $next = $next();
+    }
+
     return $next !== null ? $next : array('code' => 200, 'body' => '{}');
 }
 

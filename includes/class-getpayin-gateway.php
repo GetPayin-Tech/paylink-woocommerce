@@ -2095,13 +2095,22 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         }
 
         $formatted = $this->refund_amount_string($amount);
-        $key       = $this->pending_refund_key($order, $formatted);
+        $pending   = $this->pending_refund($order, $formatted);
+
+        if ($pending !== null && $pending[3] === 'booked') {
+            $this->log(sprintf('Refund of %s for order #%d is not sent again: GetPayIn already reported it.', $formatted, $order->get_id()), 'warning');
+
+            return new WP_Error('paylink_refund_failed', __('This refund was already made in GetPayIn. It is recorded in the order, so it is not sent again.', 'paylink-woocommerce'));
+        }
+
+        $key = $pending !== null ? $pending[1] : '';
 
         if ($key === '') {
             $key = 'wc_refund_' . (int) $order_id . '_' . substr(hash('sha256', $invoice_id . '|' . $formatted . '|' . wp_generate_password(32, false, false)), 0, 16);
             $order->add_meta_data(self::META_PENDING_REFUNDS, $formatted . '|' . $key . '|' . time(), false);
         }
 
+        $this->set_pending_refund_state($order, $formatted, 'waiting');
         $this->ensure_own_refund($order, $formatted);
         $order->save();
 
@@ -2114,9 +2123,11 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             if ($this->refund_answer_is_definite($result)) {
                 $this->take_own_refund($order, $formatted);
                 $order->save();
+
+                return new WP_Error('paylink_refund_failed', wp_strip_all_tags($error));
             }
 
-            return new WP_Error('paylink_refund_failed', wp_strip_all_tags($error));
+            return $this->refund_answer_lost($order, $formatted, wp_strip_all_tags($error));
         }
 
         $this->forget_pending_refund($order, $formatted);
@@ -2133,8 +2144,49 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
+     * The end of a refund call whose answer settles nothing. The order is read again first: the
+     * plugin's own `invoice.refunded` webhook may have come while the call was open and used the
+     * marker, which proves GetPayIn took the refund, so WooCommerce keeps its refund (true).
+     * Otherwise the pending record is marked "lost", so a webhook that arrives later is booked
+     * instead of being taken for the answer to this call, and the merchant gets an error.
+     *
+     * @param WC_Order $order  Order instance.
+     * @param string   $amount Refund amount, two decimals.
+     * @param string   $error  Plain-text error of the call.
+     * @return bool|WP_Error
+     */
+    private function refund_answer_lost($order, $amount, $error) {
+        $current = wc_get_order($order->get_id());
+        $order   = $current ? $current : $order;
+        $marked  = false;
+
+        foreach ($this->fresh_refund_records($order, self::META_OWN_REFUNDS) as $parts) {
+            $marked = $marked || $parts[0] === $amount;
+        }
+
+        if (!$marked) {
+            $this->forget_pending_refund($order, $amount);
+            $order->add_order_note(sprintf(
+                /* translators: 1: amount, 2: currency */
+                __('GetPayIn reported the refund of %1$s %2$s although the answer to the request was lost, so WooCommerce keeps it.', 'paylink-woocommerce'),
+                $amount,
+                $order->get_currency()
+            ));
+            $order->save();
+
+            return true;
+        }
+
+        $this->set_pending_refund_state($order, $amount, 'lost');
+        $order->save();
+
+        return new WP_Error('paylink_refund_failed', $error);
+    }
+
+    /**
      * The refund records of an order that are still fresh, as lists of their parts. A record is
-     * `amount|key|time` (pending) or `amount|time` (own). One older than the memory time, or
+     * `amount|key|time` or `amount|key|time|state` (pending; state is `lost` or `booked`, and
+     * none means the call is waiting for its answer) or `amount|time` (own). One older than the memory time, or
      * one in an earlier format, is dropped from the order here.
      *
      * @param WC_Order $order Order instance.
@@ -2145,11 +2197,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         $all   = $this->meta_values($order, $meta);
         $fresh = array();
 
+        $time_at = $meta === self::META_PENDING_REFUNDS ? 2 : 1;
+
         foreach ($all as $record) {
             $parts = explode('|', $record);
-            $time  = (int) end($parts);
 
-            if (count($parts) >= 2 && $time > time() - self::REFUND_MEMORY_TTL) {
+            if (count($parts) > $time_at && (int) $parts[$time_at] > time() - self::REFUND_MEMORY_TTL) {
                 $fresh[] = $parts;
             }
         }
@@ -2165,22 +2218,46 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * The Idempotency-Key of a refund of this amount whose answer was never seen, or an empty
-     * string. Sending the next refund of that amount with it makes GetPayIn answer with the
-     * first refund instead of taking the money out a second time.
+     * The pending refund of this amount: its Idempotency-Key (sending the next refund of that
+     * amount with it makes GetPayIn answer with the first refund instead of taking the money out
+     * a second time) and its state: `waiting` while the call has no answer, `lost` once the call
+     * ended without one, `booked` once a webhook for it was recorded in WooCommerce.
      *
      * @param WC_Order $order  Order instance.
      * @param string   $amount Refund amount, two decimals.
-     * @return string
+     * @return array|null Amount, key, time, state; null when there is none.
      */
-    private function pending_refund_key($order, $amount) {
+    private function pending_refund($order, $amount) {
         foreach ($this->fresh_refund_records($order, self::META_PENDING_REFUNDS) as $parts) {
-            if (count($parts) === 3 && $parts[0] === $amount) {
-                return $parts[1];
+            if ($parts[0] === $amount) {
+                return array($parts[0], $parts[1], $parts[2], isset($parts[3]) && $parts[3] !== '' ? $parts[3] : 'waiting');
             }
         }
 
-        return '';
+        return null;
+    }
+
+    /**
+     * Set the state of the pending refund of this amount. A record that is not there is left
+     * alone.
+     *
+     * @param WC_Order $order  Order instance.
+     * @param string   $amount Refund amount, two decimals.
+     * @param string   $state  waiting, lost or booked.
+     * @return void
+     */
+    private function set_pending_refund_state($order, $amount, $state) {
+        $records = $this->fresh_refund_records($order, self::META_PENDING_REFUNDS);
+
+        $order->delete_meta_data(self::META_PENDING_REFUNDS);
+
+        foreach ($records as $parts) {
+            if ($parts[0] === $amount) {
+                $parts = array($parts[0], $parts[1], $parts[2]) + ($state === 'waiting' ? array() : array(3 => $state));
+            }
+
+            $order->add_meta_data(self::META_PENDING_REFUNDS, implode('|', $parts), false);
+        }
     }
 
     /**
@@ -2275,10 +2352,11 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * Record an `invoice.refunded` webhook on the order.
      *
      * Read only when the event was verified (`signature_v2`). A refund the plugin made itself was recorded by WooCommerce when it was asked for,
-     * so the first webhook of that amount is matched to it and nothing is added. Any other refund
-     * (made in the GetPayIn dashboard) is recorded as a WooCommerce refund. Two partial refunds
-     * carry the same signed fields, so a delivery is told from another by its trigger time and
-     * amount, and a redelivery of the same one is ignored.
+     * so the first webhook of that amount is matched to it and nothing is added. When the answer
+     * to that call was lost, WooCommerce dropped its refund, so the webhook is recorded with a
+     * note and the pending record is marked booked. Any other refund (made in the GetPayIn
+     * dashboard) is recorded as a WooCommerce refund. Two partial refunds are told apart by
+     * their delivery, and a redelivery of the same one is ignored.
      *
      * @param WC_Order $order   Order instance.
      * @param array    $payload Verified, normalized webhook.
@@ -2302,13 +2380,28 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
         $order->add_meta_data(self::META_REFUND_EVENTS, $delivery, false);
 
-        if ($this->take_own_refund($order, $amount)) {
+        $lost = $this->pending_refund($order, $amount);
+        $lost = $lost !== null && $lost[3] === 'lost';
+
+        if ($lost) {
+            $this->set_pending_refund_state($order, $amount, 'booked');
+            $this->take_own_refund($order, $amount);
+        } elseif ($this->take_own_refund($order, $amount)) {
             $order->save();
 
             return;
         }
 
         $order->save();
+
+        if ($lost) {
+            $order->add_order_note(sprintf(
+                /* translators: 1: amount, 2: currency */
+                __('GetPayIn reports the refund of %1$s %2$s that WooCommerce asked for. The answer to the request was lost, so the refund is recorded now.', 'paylink-woocommerce'),
+                $amount,
+                $order->get_currency()
+            ));
+        }
 
         if (!function_exists('wc_create_order_refund')) {
             $order->add_order_note(sprintf(
@@ -2323,7 +2416,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         $refund = wc_create_order_refund(array(
             'order_id'       => $order->get_id(),
             'amount'         => $amount,
-            'reason'         => __('Refunded in the GetPayIn dashboard.', 'paylink-woocommerce'),
+            'reason'         => $lost ? __('Refunded in GetPayIn; the answer to the refund request was lost.', 'paylink-woocommerce') : __('Refunded in the GetPayIn dashboard.', 'paylink-woocommerce'),
             'refund_payment' => false,
         ));
 
