@@ -68,6 +68,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   only when the lines add up to the order total exactly; shipping, fees, coupons, tax or
   any sync failure send the order as a single amount, as before.
 
+### Changed
+
+- **New card and wallet tiles at checkout.** The Apple Pay, Google Pay, Visa and
+  Mastercard logos beside the payment option and in the payment form are now the same
+  tiles the GetPayIn hosted checkout shows.
+
 ### Fixed
 
 - **A customer update GetPayIn refuses leaves the order unlinked from that customer.**
