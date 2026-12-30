@@ -82,6 +82,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **A subscription checkout needs one subscription and a matching total.** The checkout
+  is refused, with a plain message and nothing sent, unless the order holds exactly one
+  subscription and the order total equals that subscription's total in the same currency.
 - **An unpaid webhook only reopens a Pending or Failed order.** An order in any other
   status stays as it is.
 - **A customer update GetPayIn refuses leaves the order unlinked from that customer.**

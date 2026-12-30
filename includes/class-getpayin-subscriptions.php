@@ -111,7 +111,13 @@ class Paylink_Subscriptions {
         $this->gateway = $gateway;
 
         $subscriptions = wcs_get_subscriptions_for_order($order, array('order_type' => array('parent')));
-        $subscription  = !empty($subscriptions) ? reset($subscriptions) : null;
+
+        if (count($subscriptions) > 1) {
+            $gateway->log('Subscription checkout refused: the order holds more than one subscription.', 'error');
+            return $this->failure(__('This order cannot be paid with GetPayIn. A subscription must be bought on its own, one at a time.', 'paylink-woocommerce'));
+        }
+
+        $subscription = !empty($subscriptions) ? reset($subscriptions) : null;
 
         if (!$subscription instanceof WC_Subscription) {
             $gateway->log('Subscription order without a linked subscription; aborting.', 'error');
@@ -124,6 +130,11 @@ class Paylink_Subscriptions {
                 __('GetPayIn does not support recurring payments in %s.', 'paylink-woocommerce'),
                 $subscription->get_currency()
             ));
+        }
+
+        if (!$this->order_total_is_subscription_total($order, $subscription)) {
+            $gateway->log('Subscription checkout refused: the order total is not the subscription total.', 'error');
+            return $this->failure(__('This order cannot be paid with GetPayIn. A subscription must be bought on its own, without other items, fees or shipping.', 'paylink-woocommerce'));
         }
 
         $fields = $this->build_recurring_fields($order, $subscription);
@@ -414,6 +425,20 @@ class Paylink_Subscriptions {
         }
 
         return null;
+    }
+
+    /**
+     * Whether the order total and currency are the subscription's total and currency.
+     *
+     * @param WC_Order        $order        Order.
+     * @param WC_Subscription $subscription Subscription.
+     * @return bool
+     */
+    private function order_total_is_subscription_total($order, $subscription) {
+        $currency = strtoupper((string) $subscription->get_currency());
+
+        return strtoupper((string) $order->get_currency()) === $currency
+            && $this->format_amount($order->get_total(), $currency) === $this->format_amount($subscription->get_total(), $currency);
     }
 
     /**

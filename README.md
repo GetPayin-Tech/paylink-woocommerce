@@ -125,6 +125,11 @@ GetPayIn's mandate.
 > source of truth** for renewals. Free trials and sign-up fees are not supported
 > in this release.
 
+The plugin handles one subscription per order, with no extra items, fees or shipping
+beyond the subscription total. A checkout whose order holds more than one subscription,
+or whose total differs from the subscription total, is refused with a plain message and
+nothing is sent to GetPayIn.
+
 ## Webhooks and return verification
 
 Every webhook and customer return is verified against your **Hash Token** with
