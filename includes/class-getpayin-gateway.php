@@ -2514,8 +2514,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     /**
      * Handle webhook from GetPayIn. A `card_token.` event whose `signature_v2` verifies is answered
      * 200 and ignored: this version of the plugin does not keep cards, so there is nothing to do
-     * and nothing to retry. A body that only the old `signature` vouches for carries no trusted
-     * event, so it is handled by its four core fields.
+     * and nothing to retry. A webhook is accepted only when its `signature_v2` verifies; a body
+     * without one is answered 401 and changes nothing.
      */
     public function handle_webhook() {
         if (!isset($_SERVER['REQUEST_METHOD']) || strtoupper($_SERVER['REQUEST_METHOD']) !== 'POST') {
@@ -2541,7 +2541,9 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
         $this->log('Webhook received raw payload: ' . $this->redact_payload_for_log($payload));
 
-        $normalized = $this->verified_callback($payload, Paylink_Signature::CONTEXT_WEBHOOK);
+        $normalized = array_key_exists('signature_v2', $payload)
+            ? $this->verified_callback($payload, Paylink_Signature::CONTEXT_WEBHOOK)
+            : null;
 
         if ($normalized === null) {
             $this->log('Invalid webhook signature — request rejected', 'error');
@@ -2569,8 +2571,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         if (isset($verified['mandate_id']) && (string) $verified['mandate_id'] !== '') {
             /**
              * @param bool  $handled    Whether the subscriptions layer handled the event.
-             * @param array $payload    Verified webhook payload. A webhook that only the old
-             *                          `signature` vouches for carries its core fields alone.
+             * @param array $payload    Verified webhook payload.
              * @param array $normalized Normalized invoice_id/status view.
              * @param self  $gateway    Gateway instance.
              */
@@ -3092,6 +3093,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                     $this->log(sprintf('Ignored unpaid status for order #%d, which holds an authorization (source: %s)', $order->get_id(), $source));
 
                     return 'authorized';
+                }
+
+                if ($source === 'webhook' && !$order->has_status(array('pending', 'failed'))) {
+                    $this->log(sprintf('Ignored unpaid status for order #%d, which is %s (source: %s)', $order->get_id(), $order->get_status(), $source));
+
+                    return 'retry';
                 }
 
                 $order->update_status('pending', sprintf(

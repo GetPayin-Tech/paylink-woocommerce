@@ -135,7 +135,8 @@ header). There are two versions:
   signed field in ascending field order (context `webhook` or `redirect`). Values
   are escaped so none can add a field, and a webhook's `event` is signed too. When
   `signature_v2` is present it **must** verify; a bad one is refused even if
-  `signature` would match.
+  `signature` would match. The webhook endpoint accepts **only** a webhook whose
+  `signature_v2` verifies.
 - **`signature`** (version 1) is the concatenated field values with no separator, in
   the order they appear:
 
@@ -146,13 +147,15 @@ success, invoice_id, invoice_status, message
 followed by whichever of these the message carries, in body order:
 `external_reference` (whenever the payment has one), and for installment
 checkouts `mandate_id`, `external_reference`, `subscription_status`. Version 1 is
-checked only when `signature_v2` is absent.
+checked only on a browser return that has no `signature_v2`. A webhook that carries only
+`signature` is answered HTTP 401 and changes nothing.
 
 `event`, `event_triggered_at`, `timezone`, `auth_code`, `card_token` on a return
 link, `state`, and `refund_*` are not signed. The order and its status are read
 from the signed fields only (`invoice_id`, `invoice_status`), and only after the
-signature verifies. A webhook without a valid signature is rejected (HTTP 401);
-with no Hash Token configured, the webhook handler returns 503.
+signature verifies. A webhook without a valid `signature_v2` is rejected (HTTP 401);
+with no Hash Token configured, the webhook handler returns 503. A webhook that reports
+an unpaid invoice moves an order to Pending only when the order is Pending or Failed.
 
 The customer-return handler is **fail-closed**: if the signature does not verify,
 or the return names another order, or its `state` is not the one issued for the

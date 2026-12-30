@@ -9,6 +9,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [1.3.0]
 
+### Breaking
+
+- **The webhook endpoint requires `signature_v2`.** A webhook that carries only the
+  version 1 `signature` is answered with HTTP 401 and changes nothing. Make sure your
+  GetPayIn account sends `signature_v2` with webhooks. Browser returns are unchanged.
+
 ### Added
 
 - **Signature version 2.** Every request the plugin sends (checkout, subscription
@@ -76,6 +82,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **An unpaid webhook only reopens a Pending or Failed order.** An order in any other
+  status stays as it is.
 - **A customer update GetPayIn refuses leaves the order unlinked from that customer.**
   When the update of a linked customer is refused, the order is sent with the billing
   name and email instead of the customer id.
