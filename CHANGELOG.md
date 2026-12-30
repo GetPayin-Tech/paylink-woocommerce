@@ -151,11 +151,17 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   reuses the first invoice. Depending on the integration, GetPayIn either refuses a
   key reused with a different request or returns the first invoice again, so a
   changed checkout needs its own key.
-- **A payment on an earlier GetPayIn invoice of the same order is still matched to
-  the order.** When an order's details change and it gets a new invoice, the plugin
-  keeps the earlier invoice ids too, so a shopper who pays in a checkout page that
-  was still open marks the order paid. An order note says which invoice replaced
-  which.
+- **A payment on an earlier GetPayIn invoice of the same order is matched to the
+  order.** When an order's details change and it gets a new invoice, the plugin keeps
+  the earlier invoice ids, so a payment on one of them finds the order. An order note
+  says which invoice replaced which. Only a payment on the newest invoice completes
+  the order (see the next item).
+- **An order is completed only for its current invoice and total.** Before an order is
+  paid or an authorization is recorded, the invoice must be the order's current one
+  and the order total and currency must still be those the checkout was sent for.
+  Otherwise the order is put On hold with a note ("Payment received for invoice X does
+  not match the order's current total or invoice. Check it in your GetPayIn
+  dashboard.") and is not completed.
 - **Payment notifications are matched to their order reliably on stores that use
   the legacy (post-based) order storage**, for one-off orders and subscriptions.
 - **A paid order stays paid** when a notification for an unpaid or pending

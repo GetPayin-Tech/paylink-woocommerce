@@ -1969,7 +1969,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         if ($previous !== '' && $previous !== $invoice_id) {
             $order->add_order_note(sprintf(
                 /* translators: 1: new GetPayIn invoice ID, 2: earlier GetPayIn invoice ID */
-                __('GetPayIn invoice %1$s replaces invoice %2$s, as the order details changed. A payment on either one is matched to this order.', 'paylink-woocommerce'),
+                __('GetPayIn invoice %1$s replaces invoice %2$s, as the order details changed. Only a payment on the new invoice completes the order.', 'paylink-woocommerce'),
                 $invoice_id,
                 $previous
             ));
@@ -3027,6 +3027,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             case 'success':
             case 'paid':
             case 'processing':
+                if (!$order->is_paid() && !$this->payment_matches_order($order, (string) $invoice_id)) {
+                    $this->hold_unmatched_payment($order, (string) $invoice_id);
+
+                    return 'unknown';
+                }
+
                 if (!$order->is_paid()) {
                     $order->delete_meta_data(self::META_AUTHORIZED);
                     $order->update_meta_data(self::META_INVOICE_ID, (string) $invoice_id);
@@ -3169,6 +3175,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                     return 'late';
                 }
 
+                if (!$order->is_paid() && !$this->payment_matches_order($order, (string) $invoice_id)) {
+                    $this->hold_unmatched_payment($order, (string) $invoice_id);
+
+                    return 'unknown';
+                }
+
                 if (!$order->is_paid()) {
                     $order->update_meta_data(self::META_AUTHORIZED, (string) $invoice_id);
                     $order->update_status('on-hold', sprintf(
@@ -3227,6 +3239,49 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 $this->log(sprintf('Unhandled GetPayIn status "%s" for order #%d (source: %s)', $normalized_status, $order->get_id(), $source), 'warning');
                 return 'unknown';
         }
+    }
+
+    /**
+     * Whether a payment is for the order as it is now: the invoice is the order's current one,
+     * and the order total and currency are those the checkout was sent for. An order whose
+     * checkout total was not recorded is checked by its invoice alone.
+     *
+     * @param WC_Order $order      Order instance.
+     * @param string   $invoice_id Invoice that reports the payment.
+     * @return bool
+     */
+    private function payment_matches_order($order, $invoice_id) {
+        if ((string) $order->get_meta(self::META_INVOICE_ID) !== $invoice_id) {
+            return false;
+        }
+
+        $sent_for = (string) $order->get_meta(self::META_CHECKOUT_TOTAL);
+
+        return $sent_for === '' || $sent_for === $this->order_total_signature($order);
+    }
+
+    /**
+     * Put an order on hold, with a note for the merchant, when a payment does not match it.
+     * The order is not completed.
+     *
+     * @param WC_Order $order      Order instance.
+     * @param string   $invoice_id Invoice that reports the payment.
+     * @return void
+     */
+    private function hold_unmatched_payment($order, $invoice_id) {
+        $note = sprintf(
+            /* translators: %s: GetPayIn invoice ID */
+            __('Payment received for invoice %s does not match the order\'s current total or invoice. Check it in your GetPayIn dashboard.', 'paylink-woocommerce'),
+            $invoice_id
+        );
+
+        if ($order->has_status('on-hold')) {
+            $order->add_order_note($note);
+        } else {
+            $order->update_status('on-hold', $note);
+        }
+
+        $this->log(sprintf('Payment for invoice %s does not match order #%d, so the order is on hold.', $invoice_id, $order->get_id()), 'warning');
     }
 
     /**
