@@ -45,7 +45,7 @@ class Paylink_Subscriptions {
 
     /**
      * True while applying a webhook-driven status change, so the WC→GetPayIn
-     * lifecycle sync does not echo the change straight back to the server.
+     * lifecycle sync does not echo the change straight back to GetPayIn.
      *
      * @var bool
      */
@@ -115,7 +115,7 @@ class Paylink_Subscriptions {
 
         if (!$subscription instanceof WC_Subscription) {
             $gateway->log('Subscription order without a linked subscription; aborting.', 'error');
-            return $this->failure(__('Could not initialise the subscription. Please contact the store.', 'paylink-woocommerce'));
+            return $this->failure(__('Could not initialize the subscription. Please contact the store.', 'paylink-woocommerce'));
         }
 
         if (!$gateway->is_currency_supported($subscription->get_currency())) {
@@ -148,6 +148,7 @@ class Paylink_Subscriptions {
 
         $order->update_meta_data(WC_Gateway_Paylink::META_MANDATE_ID, $mandate_id);
         $order->update_meta_data(WC_Gateway_Paylink::META_INVOICE_ID, $invoice_id);
+        $order->add_meta_data(WC_Gateway_Paylink::META_EXTERNAL_REF, 'wc_sub_' . $subscription->get_id(), false);
         $order->update_meta_data(WC_Gateway_Paylink::META_CHECKOUT_URL, $checkout_url);
         $order->update_meta_data(WC_Gateway_Paylink::META_CHECKOUT_EXPIRES, $result['expires_at']);
         $order->save();
@@ -166,11 +167,15 @@ class Paylink_Subscriptions {
     }
 
     /**
-     * Handle a verified `subscription.*` webhook.
+     * Handle a verified `subscription.*` webhook. The event is read from the normalized view,
+     * where it is set only when `signature_v2` verified it: a webhook that only the old
+     * `signature` vouches for names no event, so nothing is done for it here. A message that carries a mandate id but names
+     * no subscription (an installment plan opened at checkout, with its `installment.*` and
+     * `invoice.*` events) is left to the order flow, which finds the order by its invoice.
      *
      * @param bool               $handled    Whether already handled.
      * @param array              $payload    Verified webhook payload.
-     * @param array              $normalized Normalised invoice_id/status view.
+     * @param array              $normalized Normalized invoice_id/status view.
      * @param WC_Gateway_Paylink $gateway    Gateway instance.
      * @return bool
      */
@@ -178,15 +183,19 @@ class Paylink_Subscriptions {
         $this->gateway = $gateway;
 
         $mandate_id = isset($payload['mandate_id']) ? (string) $payload['mandate_id'] : '';
-        $event      = isset($payload['event']) ? (string) $payload['event'] : '';
+        $event      = isset($normalized['event']) ? (string) $normalized['event'] : '';
 
-        if ($mandate_id === '') {
+        if ($mandate_id === '' || $event === '') {
             return $handled;
         }
 
         $subscription = $this->find_subscription_by_mandate($mandate_id);
 
         if (!$subscription instanceof WC_Subscription) {
+            if (strpos($event, 'subscription.') !== 0) {
+                return $handled;
+            }
+
             $gateway->log(sprintf('Subscription webhook for unknown mandate %s (event: %s).', $mandate_id, $event), 'warning');
             return true;
         }
@@ -408,7 +417,7 @@ class Paylink_Subscriptions {
     }
 
     /**
-     * Build the signed recurring/init fields in the server's canonical order:
+     * Build the signed recurring/init fields in the documented field order:
      * first_name, last_name, email, order_title, order_amount, currency,
      * cadence_interval, cadence_count, [end_date], consent_text, external_reference,
      * [redirection_url], [webhook_url].
@@ -555,7 +564,8 @@ class Paylink_Subscriptions {
     }
 
     /**
-     * Find the subscription carrying a given GetPayIn mandate id (HPOS-friendly).
+     * Find the subscription carrying a given GetPayIn mandate id, with `meta_key` and `meta_value`,
+     * which both order storages honor (the legacy post storage ignores a `meta_query`).
      *
      * @param string $mandate_id Mandate id.
      * @return WC_Subscription|null
@@ -564,13 +574,8 @@ class Paylink_Subscriptions {
         $subscriptions = wc_get_orders(array(
             'type'       => 'shop_subscription',
             'limit'      => 1,
-            'meta_query' => array(
-                array(
-                    'key'     => WC_Gateway_Paylink::META_MANDATE_ID,
-                    'value'   => $mandate_id,
-                    'compare' => '=',
-                ),
-            ),
+            'meta_key'   => WC_Gateway_Paylink::META_MANDATE_ID,
+            'meta_value' => (string) $mandate_id,
         ));
 
         $subscription = !empty($subscriptions) ? reset($subscriptions) : null;
@@ -592,13 +597,13 @@ class Paylink_Subscriptions {
     }
 
     /**
-     * Sanitise a scalar for the signed request.
+     * Sanitize a scalar for the signed request.
      *
      * @param mixed $value Raw value.
      * @return string
      */
     private function clean($value) {
-        return is_scalar($value) ? trim((string) $value) : '';
+        return is_scalar($value) ? Paylink_Signature::trim((string) $value) : '';
     }
 
     /**

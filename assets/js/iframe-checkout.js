@@ -2,10 +2,11 @@
  * GetPayIn — embedded (iframe) checkout listener.
  *
  * Runs on the order-pay (receipt) page when Embedded checkout is enabled. Reads the
- * container's data attributes, then listens for the signed `paylink_payment` message
- * the hosted checkout posts on completion and moves the top window to the success or
- * failure URL. Messages are accepted only from the configured GetPayIn origin, so a
- * foreign frame cannot spoof an outcome.
+ * container's data attributes, then listens for the `paylink_payment` message the hosted
+ * checkout posts on completion and moves the top window to the success or failure URL.
+ * The message is not signed and is not proof of payment: it only chooses the page, and
+ * the order is updated by the signed return and webhook. Messages are accepted only from
+ * the configured GetPayIn origin.
  *
  * Vanilla JS; no jQuery dependency. No inline JS is emitted, so the page stays CSP-safe.
  */

@@ -14,12 +14,12 @@ The latest release receives security fixes. Please keep the plugin, WordPress, a
 
 ## Handling credentials
 
-- `hash_token` is a signing secret. It signs every request and verifies every webhook. Anyone holding it can forge requests and webhooks for your integration. It is stored in the WooCommerce gateway settings and never sent to the browser.
+- `hash_token` is a signing secret. It signs every request and verifies every webhook. Keep it private: anyone who has it can sign requests for your integration. It is stored in the WooCommerce gateway settings and never sent to the browser.
 - `public_token` (the Authentication Token) identifies the integration and is sent on every request. It is not secret, but it is not a substitute for the signing secret either.
 - Enable **Debug Log** only when troubleshooting. Tokens, signatures, and authorization values are redacted before being written, but the log still records request and response detail.
 
 ## What this plugin does not do for you
 
-- **Webhook replay protection.** GetPayIn webhook signatures carry no timestamp or nonce, so a valid payload stays valid. Signature verification proves authenticity, not freshness — the plugin de-duplicates on the GetPayIn invoice id, and you should treat the webhook as authoritative over the browser redirect.
+- **Webhook freshness.** Signature verification proves a webhook came from GetPayIn, not when it was sent. The plugin de-duplicates on the GetPayIn invoice id, and you should treat the webhook as authoritative over the browser redirect.
 - **PCI scope reduction beyond the hosted checkout.** Card entry happens on GetPayIn's hosted checkout, which keeps card data off your server. Do not add flows that collect raw PAN/CVV through your store.
 - **Return-URL trust.** The customer redirect is fail-closed: an invalid or missing signature does not update the order. The server-to-server webhook is the source of truth.

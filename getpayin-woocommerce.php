@@ -3,7 +3,7 @@
  * Plugin Name: GetPayIn for WooCommerce
  * Plugin URI: https://paylink.sa
  * Description: Accept payments via GetPayIn in your WooCommerce store.
- * Version: 1.2.0
+ * Version: 1.3.0
  * Author: GetPayIn
  * Author URI: https://paylink.sa
  * Text Domain: paylink-woocommerce
@@ -27,7 +27,7 @@ if (!defined('ABSPATH')) {
 define('PAYLINK_PLUGIN_FILE', __FILE__);
 define('PAYLINK_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('PAYLINK_PLUGIN_PATH', plugin_dir_path(__FILE__));
-define('PAYLINK_VERSION', '1.2.0');
+define('PAYLINK_VERSION', '1.3.0');
 define('PAYLINK_MIN_WC_VERSION', '5.0');
 define('PAYLINK_MIN_PHP_VERSION', '7.2');
 
@@ -55,7 +55,7 @@ function paylink_load_textdomain() {
 add_action('init', 'paylink_load_textdomain');
 
 /**
- * Normalise the WooCommerce API query parameter when the provider appends extra
+ * Normalize the WooCommerce API query parameter when the provider appends extra
  * query data directly to the wc-api value (e.g. `?wc-api=paylink_return?status=...`).
  */
 function paylink_normalize_wc_api_param() {
@@ -168,7 +168,14 @@ function paylink_init_gateway() {
 
     paylink_maybe_migrate_credentials();
 
+    require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-signature.php';
     require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-api.php';
+    require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-options.php';
+    require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-lock.php';
+    require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-site.php';
+    require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-customers.php';
+    require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-money.php';
+    require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-products.php';
     require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-gateway.php';
     require_once PAYLINK_PLUGIN_PATH . 'includes/class-getpayin-subscriptions.php';
     require_once PAYLINK_PLUGIN_PATH . 'includes/blocks/class-getpayin-blocks-integration.php';

@@ -17,19 +17,43 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const GATEWAY_ID            = 'paylink';
     const TEXT_DOMAIN           = 'paylink-woocommerce';
     const META_INVOICE_ID       = '_paylink_invoice_id';
+    const META_INVOICE_IDS      = '_paylink_invoice_ids';
     const META_CHECKOUT_URL     = '_paylink_checkout_url';
     const META_CHECKOUT_EXPIRES = '_paylink_checkout_expires_at';
+    const META_CHECKOUT_TOTAL   = '_paylink_checkout_total';
     const META_MANDATE_ID       = '_paylink_mandate_id';
     const META_MANDATE_STATUS   = '_paylink_mandate_status';
+    const META_EXTERNAL_REF     = '_paylink_external_reference';
+    const META_AUTHORIZED       = '_paylink_authorized_invoice';
+    const META_RELEASED         = '_paylink_released_invoices';
+    const META_OWN_REFUNDS      = '_paylink_own_refunds';
+    const META_PENDING_REFUNDS  = '_paylink_pending_refunds';
+    const META_REFUND_EVENTS    = '_paylink_refund_events';
+    const META_RETURN_STATE     = '_paylink_return_state';
+    const META_STATE_PREFIX     = '_paylink_return_state_';
     const API_ENDPOINT_LIVE     = 'https://pay.getpayin.com';
     const API_ENDPOINT_TEST     = 'https://pay.getpayin.com';
     const LOG_SOURCE            = 'paylink';
-    const PROCESS_LOCK_TTL      = 30; // seconds — prevents double-clicks creating two invoices.
+    /**
+     * Seconds a checkout lock holds if it is never released. It is twice the 30 second request
+     * timeout, so a request that waits the full timeout still holds its lock. A request that
+     * makes a slow chain of calls (a customer, products, then the checkout) can run longer than
+     * that, and its lock can expire while it is still working. A second request can then take
+     * the lock; the Idempotency-Key of the checkout is what stops it from creating a second
+     * invoice for the same fields.
+     */
+    const PROCESS_LOCK_TTL      = 60;
     const SUPPORT_EMAIL         = 'support@getpayin.com';
-    const REFUND_EMAIL          = 'click2shop@aaib.com';
     const LOGIN_URL             = 'https://pay.getpayin.com/login';
     const RETURN_ROUTE          = 'paylink_return';
     const WEBHOOK_ROUTE         = 'paylink_webhook';
+
+    /**
+     * How long, in seconds, a refund the plugin sent stays remembered: the Idempotency-Key of a
+     * refund whose answer was lost, and the expectation of its own webhook. After that a refund
+     * of the same amount is a new refund, and a refund webhook of that amount is not the plugin's.
+     */
+    const REFUND_MEMORY_TTL = 86400;
 
     /**
      * Currencies supported by the GetPayIn `/api/integration/init` endpoint.
@@ -102,11 +126,39 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     public $send_own_urls;
 
     /**
+     * Whether orders of logged-in shoppers are linked to GetPayIn customers.
+     *
+     * @var bool
+     */
+    public $link_customers;
+
+    /**
+     * Whether the order lines are synced to GetPayIn products and sent as `items`.
+     *
+     * @var bool
+     */
+    public $send_products;
+
+    /**
      * Lazily-built API client.
      *
      * @var Paylink_Api|null
      */
     private $api = null;
+
+    /**
+     * Lazily-built customer sync.
+     *
+     * @var Paylink_Customers|null
+     */
+    private $customers = null;
+
+    /**
+     * Lazily-built product sync.
+     *
+     * @var Paylink_Products|null
+     */
+    private $products = null;
 
     /**
      * Constructor.
@@ -121,6 +173,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
         $this->supports = array(
             'products',
+            'refunds',
         );
 
         if (class_exists('Paylink_Subscriptions') && Paylink_Subscriptions::is_available()) {
@@ -150,11 +203,15 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         $this->installments         = max(2, min(24, (int) $this->get_option('installments', 3)));
         $this->iframe_enabled       = $this->get_option('iframe_enabled') === 'yes';
         $this->send_own_urls        = $this->get_option('send_own_urls', 'yes') === 'yes';
+        $this->link_customers       = $this->get_option('link_customers') === 'yes';
+        $this->send_products        = $this->get_option('send_products') === 'yes';
 
         add_action('woocommerce_update_options_payment_gateways_' . $this->id, array($this, 'process_admin_options'));
         add_action('woocommerce_api_paylink_webhook', array($this, 'handle_webhook'));
         add_action('woocommerce_api_paylink_return', array($this, 'handle_payment_return'));
         add_action('woocommerce_api_paylink_health', array($this, 'handle_health_check'));
+        add_action('admin_notices', array($this, 'maybe_show_webhook_url_notice'));
+        add_action('woocommerce_order_status_changed', array($this, 'handle_status_change'), 10, 4);
         add_action('wp_enqueue_scripts', array($this, 'payment_scripts'));
         add_action('woocommerce_admin_order_data_after_billing_address', array($this, 'render_admin_order_meta'));
         add_action('woocommerce_receipt_' . $this->id, array($this, 'render_iframe_receipt'));
@@ -172,6 +229,32 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         }
 
         return $this->api;
+    }
+
+    /**
+     * Lazily build the customer sync bound to the active environment.
+     *
+     * @return Paylink_Customers
+     */
+    private function customers() {
+        if ($this->customers === null) {
+            $this->customers = new Paylink_Customers($this->api(), substr(hash('sha256', (string) $this->public_token), 0, 10), array($this, 'log'));
+        }
+
+        return $this->customers;
+    }
+
+    /**
+     * Lazily build the product sync bound to the active environment.
+     *
+     * @return Paylink_Products
+     */
+    private function products() {
+        if ($this->products === null) {
+            $this->products = new Paylink_Products($this->api(), substr(hash('sha256', (string) $this->public_token), 0, 10), array($this, 'log'));
+        }
+
+        return $this->products;
     }
 
     /**
@@ -246,7 +329,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                     'capture'   => __('Capture — charge the card immediately', 'paylink-woocommerce'),
                     'authorize' => __('Authorize — hold funds, capture later', 'paylink-woocommerce'),
                 ),
-                'description' => __('Authorize places a hold and marks the order “On hold”; capture the funds later from your GetPayIn dashboard. Requires authorize mode enabled on your account.', 'paylink-woocommerce'),
+                'description' => __('Authorize places a hold and marks the order “On hold”. Moving the order to Processing or Completed captures the funds; moving it to Cancelled releases the hold. Requires authorize mode enabled on your account.', 'paylink-woocommerce'),
                 'desc_tip'    => true,
             ),
             'installments_enabled' => array(
@@ -278,6 +361,22 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 'label'       => __('Send this store’s return & webhook URLs automatically', 'paylink-woocommerce'),
                 'default'     => 'yes',
                 'description' => __('When enabled (and the store uses HTTPS), the plugin sends its own return and webhook URLs with every request, so you don’t have to register them in the GetPayIn dashboard. They must resolve to your integration’s registered domain. Disable to use the URLs configured in your dashboard instead.', 'paylink-woocommerce'),
+            ),
+            'link_customers' => array(
+                'title'       => __('Customers', 'paylink-woocommerce'),
+                'type'        => 'checkbox',
+                'label'       => __('Link orders to GetPayIn customers', 'paylink-woocommerce'),
+                'default'     => 'no',
+                'description' => __('For a logged-in customer, the plugin finds or creates the matching customer in GetPayIn and sends its id with the order, so their payments are kept together. Guests, and names GetPayIn does not accept (letters and spaces only), are sent as before.', 'paylink-woocommerce'),
+                'desc_tip'    => true,
+            ),
+            'send_products' => array(
+                'title'       => __('Products', 'paylink-woocommerce'),
+                'type'        => 'checkbox',
+                'label'       => __('Send order lines as GetPayIn products', 'paylink-woocommerce'),
+                'default'     => 'no',
+                'description' => __('Saves each product in the order as a product in GetPayIn and sends the order as those products and quantities, so GetPayIn can report on them. Used only when the lines add up to the order total exactly; an order with shipping, fees, coupons or tax on top is sent as a single amount, as before.', 'paylink-woocommerce'),
+                'desc_tip'    => true,
             ),
             'hosted_features_note' => array(
                 'title'       => __('More options on the hosted checkout', 'paylink-woocommerce'),
@@ -325,7 +424,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * rendered inside the `paylink_mode_panel` custom field above.
      *
      * `WC_Settings_API::get_field_value()` falls back to `validate_text_field` when
-     * a type-specific validator is not defined, which sanitises the posted value
+     * a type-specific validator is not defined, which sanitizes the posted value
      * the same way as a plain text field — exactly what we want for the tokens
      * and the yes/no testmode value.
      *
@@ -338,7 +437,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * Stricter sanitiser for `paylink_internal` fields. Strips tags entirely
+     * Stricter sanitizer for `paylink_internal` fields. Strips tags entirely
      * (vs. WC's default text validator which allows post-safe HTML) — appropriate
      * for tokens and the yes/no testmode flag.
      *
@@ -455,8 +554,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * Render the Hub panel — update + license status with one-click "check now"
-     * actions for both the manifest and license endpoints.
+     * Render the updates and subscription panel: update and license status with
+     * one-click "check now" actions.
      *
      * @param string $key  Field key.
      * @param array  $data Field config.
@@ -549,7 +648,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                     <div class="paylink-section-head">
                         <span class="dashicons dashicons-cloud" aria-hidden="true"></span>
                         <div>
-                            <h3><?php esc_html_e('GetPayIn Hub', 'paylink-woocommerce'); ?></h3>
+                            <h3><?php esc_html_e('Updates and subscription', 'paylink-woocommerce'); ?></h3>
                             <p><?php esc_html_e('Plugin updates and subscription status for your GetPayIn integration.', 'paylink-woocommerce'); ?></p>
                         </div>
                     </div>
@@ -1018,7 +1117,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         ));
 
         // Use any future expiry date and any matching-length CVN/CVV.
-        // outcome_kind: 'approved' | 'declined' (for badge colour).
+        // outcome_kind: 'approved' | 'declined' (for badge color).
         $cards = array(
             array('brand' => __('Visa', 'paylink-woocommerce'),                 'number' => '4111 1111 1111 1111', 'cvn' => '123',  'outcome' => __('Approved', 'paylink-woocommerce'),                       'outcome_kind' => 'approved'),
             array('brand' => __('Visa', 'paylink-woocommerce'),                 'number' => '4000 0000 0000 0002', 'cvn' => '123',  'outcome' => __('Declined (do not honor)', 'paylink-woocommerce'),         'outcome_kind' => 'declined'),
@@ -1127,8 +1226,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * Render the refund-info panel: refunds are not handled inside WooCommerce
-     * for this gateway — admins must email a dedicated address.
+     * Render the refund-info panel: refunds are issued from the order screen, in full or in
+     * part, and GetPayIn returns the money to the shopper's card.
      *
      * @param string $key  Field key.
      * @param array  $data Field config.
@@ -1151,33 +1250,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                     <div class="paylink-refund-body">
                         <h3 class="paylink-refund-title"><?php esc_html_e('How to issue a refund', 'paylink-woocommerce'); ?></h3>
                         <p class="paylink-refund-text">
-                            <?php
-                            printf(
-                                /* translators: %s: refund email address (rendered as a mailto link) */
-                                wp_kses(
-                                    __('Refunds are processed manually by AAIB. To request a refund, email <a href="mailto:%1$s">%1$s</a> with the order number and the GetPayIn invoice ID (visible on the order edit screen).', 'paylink-woocommerce'),
-                                    array('a' => array('href' => array()))
-                                ),
-                                esc_html(self::REFUND_EMAIL)
-                            );
-                            ?>
+                            <?php esc_html_e('Open the order and use the Refund button, in full or for part of the amount. The plugin asks GetPayIn to return the money to the shopper’s card and records the refund on the order. A refund made from your GetPayIn dashboard is recorded on the order too.', 'paylink-woocommerce'); ?>
                         </p>
-                        <div class="paylink-refund-actions">
-                            <a href="mailto:<?php echo esc_attr(self::REFUND_EMAIL); ?>" class="button button-primary">
-                                <span class="dashicons dashicons-email" aria-hidden="true"></span>
-                                <?php
-                                printf(
-                                    /* translators: %s: refund email */
-                                    esc_html__('Email %s', 'paylink-woocommerce'),
-                                    esc_html(self::REFUND_EMAIL)
-                                );
-                                ?>
-                            </a>
-                            <button type="button" class="button paylink-copy-btn" data-paylink-copy="<?php echo esc_attr(self::REFUND_EMAIL); ?>">
-                                <span class="dashicons dashicons-admin-page" aria-hidden="true"></span>
-                                <span class="paylink-copy-label"><?php esc_html_e('Copy email', 'paylink-woocommerce'); ?></span>
-                            </button>
-                        </div>
                     </div>
                 </div>
             </td>
@@ -1351,12 +1425,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         }
 
         // Short-lived lock prevents a fast double-click from creating two GetPayIn invoices.
-        $lock_key = 'paylink_lock_' . (int) $order_id;
-        if (get_transient($lock_key)) {
+        $lock_key   = 'paylink_lock_' . (int) $order_id;
+        $lock_token = Paylink_Lock::acquire($lock_key, self::PROCESS_LOCK_TTL);
+        if ($lock_token === '') {
             $this->log(sprintf('Concurrent process_payment ignored for order #%d (lock held).', $order_id), 'warning');
             return $this->payment_failure(__('A payment is already being processed for this order. Please wait a moment.', 'paylink-woocommerce'));
         }
-        set_transient($lock_key, time(), self::PROCESS_LOCK_TTL);
 
         try {
             $fields = $this->build_checkout_fields($order);
@@ -1365,7 +1439,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
              * Filter the checkout fields before they are signed and sent to GetPayIn.
              *
              * Shape: array( 'signed' => array<string,string>, 'unsigned' => array<string,string> ).
-             * The `signed` map MUST stay in the server's canonical field order — reordering
+             * The `signed` map MUST stay in the documented field order — reordering
              * it will invalidate the HMAC signature.
              *
              * @param array    $fields  Signed + unsigned field maps.
@@ -1374,11 +1448,17 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
              */
             $fields = apply_filters('paylink_checkout_fields', $fields, $order, $this);
 
-            $result = $this->api()->create_checkout(
-                isset($fields['signed']) && is_array($fields['signed']) ? $fields['signed'] : array(),
-                isset($fields['unsigned']) && is_array($fields['unsigned']) ? $fields['unsigned'] : array(),
-                $this->build_idempotency_key($order)
-            );
+            $result = $this->send_checkout($order, $fields);
+
+            if (empty($result['ok']) && $this->refused_linked_records($result, $fields)) {
+                $this->log(sprintf('GetPayIn refused the linked records of order #%d; retrying with the billing details.', $order->get_id()), 'warning');
+                $this->customers()->forget((int) $order->get_customer_id());
+                if (isset($fields['signed']['items'])) {
+                    $this->products()->forget_order($order);
+                }
+                $fields = apply_filters('paylink_checkout_fields', $this->build_checkout_fields($order, true), $order, $this);
+                $result = $this->send_checkout($order, $fields);
+            }
 
             if (empty($result['ok'])) {
                 throw new Exception(isset($result['error']) ? $result['error'] : __('Unknown error from GetPayIn.', 'paylink-woocommerce'));
@@ -1387,9 +1467,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             $checkout_url = $result['checkout_url'];
             $invoice_id   = $result['invoice_id'];
 
+            $this->remember_invoice($order, (string) $invoice_id);
+            $this->remember_checkout_identity($order, (string) $invoice_id, isset($fields['unsigned']) && is_array($fields['unsigned']) ? $fields['unsigned'] : array());
             $order->update_meta_data(self::META_INVOICE_ID, $invoice_id);
             $order->update_meta_data(self::META_CHECKOUT_URL, $checkout_url);
             $order->update_meta_data(self::META_CHECKOUT_EXPIRES, $result['expires_at']);
+            $order->update_meta_data(self::META_CHECKOUT_TOTAL, $this->order_total_signature($order));
             $order->save();
 
             $order->add_order_note(sprintf(
@@ -1418,8 +1501,48 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 wp_strip_all_tags($message)
             ));
         } finally {
-            delete_transient($lock_key);
+            Paylink_Lock::release($lock_key, $lock_token);
         }
+    }
+
+    /**
+     * Send the checkout fields to GetPayIn with the order's Idempotency-Key.
+     *
+     * @param WC_Order $order  Order instance.
+     * @param array    $fields Signed and unsigned field maps.
+     * @return array Result of Paylink_Api::create_checkout().
+     */
+    private function send_checkout($order, array $fields) {
+        $signed   = isset($fields['signed']) && is_array($fields['signed']) ? $fields['signed'] : array();
+        $unsigned = isset($fields['unsigned']) && is_array($fields['unsigned']) ? $fields['unsigned'] : array();
+
+        return $this->api()->create_checkout($signed, $unsigned, $this->build_idempotency_key($order, $signed, $unsigned));
+    }
+
+    /**
+     * Whether GetPayIn refused a checkout because of something the plugin added to it: the
+     * `customer_id` (a customer deleted in GetPayIn since it was cached), the `items` (a product
+     * that is gone, or a `currency` that does not match the products'). The checkout is then
+     * sent once more without them.
+     *
+     * @param array $result Failed result of Paylink_Api::create_checkout().
+     * @param array $fields Fields that were sent.
+     * @return bool
+     */
+    private function refused_linked_records($result, array $fields) {
+        $signed = isset($fields['signed']) && is_array($fields['signed']) ? $fields['signed'] : array();
+
+        if (!isset($signed['customer_id']) && !isset($signed['items'])) {
+            return false;
+        }
+
+        foreach (array_keys(isset($result['errors']) && is_array($result['errors']) ? $result['errors'] : array()) as $field) {
+            if ($field === 'customer_id' || $field === 'items' || strpos((string) $field, 'items.') === 0 || ($field === 'currency' && isset($signed['items']))) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -1474,8 +1597,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      *
      * Hooked on `woocommerce_receipt_{$id}`. Reached only when Embedded checkout is
      * enabled and `process_payment()` redirected the customer here instead of to the
-     * hosted checkout. The hosted checkout, loaded in iframe mode, posts a signed
-     * `paylink_payment` message on completion; a small static listener
+     * hosted checkout. The hosted checkout, loaded in iframe mode, posts an unsigned
+     * `paylink_payment` message on completion (not proof of payment); a small static listener
      * (assets/js/iframe-checkout.js) moves the top window to the order-received or
      * pay page accordingly. No inline JS is emitted, so the output is CSP-safe.
      *
@@ -1548,15 +1671,23 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     /**
      * Build the signed + unsigned checkout fields for the GetPayIn v2 init call.
      *
-     * The `signed` map is ordered to match the server's signature contract exactly:
+     * The `signed` map is ordered to match GetPayIn's signature contract exactly:
      * first_name, last_name, email, order_title, order_amount, address, city,
      * country, currency, [redirection_url], [webhook_url]. Unsigned fields
-     * (payment_mode, installments) travel in the body but are excluded from the HMAC.
+     * (external_reference, return_state, payment_mode, installments) travel in the body
+     * but are excluded from both signatures.
+     *
+     * With Link orders to GetPayIn customers on, a logged-in shopper's order sends `customer_id`
+     * (after `webhook_url`, where GetPayIn signs it) in place of first_name, last_name and
+     * email. With Send order lines as GetPayIn products on, an order whose lines add up to its
+     * total sends `items` (last, after `customer_id`) in place of order_title and order_amount.
+     * `$plain` builds the request without either, for the retry after GetPayIn refused one.
      *
      * @param WC_Order $order Order instance.
+     * @param bool     $plain Whether to leave out what links the order to GetPayIn records.
      * @return array{signed: array<string,string>, unsigned: array<string,string>}
      */
-    private function build_checkout_fields($order) {
+    private function build_checkout_fields($order, $plain = false) {
         $address_line_1 = $this->normalize_field($order->get_billing_address_1());
         $address_line_2 = $this->normalize_field($order->get_billing_address_2());
 
@@ -1570,7 +1701,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 $order->get_order_number()
             )),
             'order_amount' => $this->normalize_amount($order->get_total(), $order->get_currency()),
-            'address'      => $this->normalize_field(trim($address_line_1 . ' ' . $address_line_2)),
+            'address'      => $this->normalize_field(Paylink_Signature::trim($address_line_1 . ' ' . $address_line_2)),
             'city'         => $this->normalize_field($order->get_billing_city()),
             'country'      => $this->normalize_field($order->get_billing_country()),
             'currency'     => $this->normalize_field($order->get_currency()),
@@ -1582,7 +1713,22 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             $signed['webhook_url']     = $own_urls['webhook_url'];
         }
 
-        $unsigned = array();
+        $customer_id = $this->link_customers && !$plain ? $this->customers()->customer_id_for_order($order) : '';
+        if ($customer_id !== '') {
+            unset($signed['first_name'], $signed['last_name'], $signed['email']);
+            $signed['customer_id'] = $customer_id;
+        }
+
+        $items = $this->send_products && !$plain ? $this->products()->items_for_order($order) : null;
+        if ($items !== null) {
+            unset($signed['order_title'], $signed['order_amount']);
+            $signed['items'] = $items;
+        }
+
+        $unsigned = array(
+            'external_reference' => $this->order_reference($order),
+            'return_state'       => $this->order_return_state($order),
+        );
         if ($this->payment_mode === 'authorize') {
             $unsigned['payment_mode'] = 'authorize';
         }
@@ -1591,7 +1737,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             $unsigned['installments']         = (string) $this->installments;
         }
 
-        // Embedded (iframe) checkout is one-off only: the server signs the flag on the
+        // Embedded (iframe) checkout is one-off only: the flag is signed on the
         // one-off /init path but not on the recurring path, so subscriptions always
         // redirect. Guard defensively even though subscriptions early-return before we
         // ever reach checkout creation, so a mixed cart can never be baked as iframe.
@@ -1619,7 +1765,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     /**
      * This site's return + webhook URLs, sent per-request so the merchant does not
      * have to register them in the dashboard. Returns null when disabled or when the
-     * site is not served over HTTPS (the server rejects non-HTTPS callback URLs).
+     * site is not served over HTTPS (GetPayIn rejects non-HTTPS callback URLs).
      *
      * @return array{redirection_url: string, webhook_url: string}|null
      */
@@ -1643,19 +1789,733 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * Build a stable Idempotency-Key so a retried checkout for the same order never
-     * creates a duplicate GetPayIn invoice. The order key is unique and stable per
-     * order; capped at the server's 64-character limit.
+     * The reference sent with a checkout so every result for it names the order: the order
+     * number, trimmed, at most 255 characters (GetPayIn's limit).
      *
      * @param WC_Order $order Order instance.
      * @return string
      */
-    private function build_idempotency_key($order) {
-        return substr('wc_' . $order->get_order_key(), 0, 64);
+    private function order_reference($order) {
+        $reference = Paylink_Signature::trim((string) $order->get_order_number());
+
+        return function_exists('mb_substr') ? mb_substr($reference, 0, 255) : substr($reference, 0, 255);
     }
 
     /**
-     * Handle webhook from GetPayIn.
+     * The random value that comes back on the browser return as `state`. One per order, made on
+     * the first checkout and reused afterwards, so a retry of the same checkout keeps its
+     * Idempotency-Key. The order is saved as soon as the value is made, before the request that
+     * sends it, so a checkout that fails and is tried again finds the same value. Letters and digits only, 32 characters (GetPayIn allows letters,
+     * digits, `-` and `_`, up to 128).
+     *
+     * @param WC_Order $order Order instance.
+     * @return string
+     */
+    private function order_return_state($order) {
+        $state = (string) $order->get_meta(self::META_RETURN_STATE);
+
+        if ($state === '') {
+            $state = (string) wp_generate_password(32, false, false);
+            $order->update_meta_data(self::META_RETURN_STATE, $state);
+            $order->save();
+        }
+
+        return $state;
+    }
+
+    /**
+     * Keep what the checkout just issued was created with: the reference it carries on every
+     * result, and the `state` its return link must bring back. The state is kept per invoice,
+     * so an earlier invoice of the order that was made without one is not refused.
+     *
+     * @param WC_Order $order      Order instance.
+     * @param string   $invoice_id The invoice just issued.
+     * @param array    $unsigned   The unsigned fields that were sent.
+     * @return void
+     */
+    private function remember_checkout_identity($order, $invoice_id, array $unsigned) {
+        if (!empty($unsigned['external_reference'])) {
+            $this->add_meta_value($order, self::META_EXTERNAL_REF, (string) $unsigned['external_reference']);
+        }
+
+        if (!empty($unsigned['return_state'])) {
+            $order->update_meta_data(self::META_STATE_PREFIX . $invoice_id, (string) $unsigned['return_state']);
+        }
+    }
+
+    /**
+     * Add a value to a multi-value order meta unless it is already there.
+     *
+     * @param WC_Order $order Order instance.
+     * @param string   $key   Meta key.
+     * @param string   $value Value.
+     * @return void
+     */
+    private function add_meta_value($order, $key, $value) {
+        if (!in_array($value, $this->meta_values($order, $key), true)) {
+            $order->add_meta_data($key, $value, false);
+        }
+    }
+
+    /**
+     * Every value of a multi-value order meta, as strings.
+     *
+     * @param WC_Order $order Order instance.
+     * @param string   $key   Meta key.
+     * @return string[]
+     */
+    private function meta_values($order, $key) {
+        return array_map(static function ($meta) {
+            return is_object($meta) && isset($meta->value) ? (string) $meta->value : (string) $meta;
+        }, (array) $order->get_meta($key, false));
+    }
+
+    /**
+     * Whether a verified message belongs to this order by the reference it carries.
+     *
+     * A message with no reference is accepted (an invoice opened before references were sent has
+     * none). One that carries a reference must name this order: its order number, or a reference
+     * the plugin itself sent for it.
+     *
+     * @param WC_Order $order     Order found by the invoice id.
+     * @param string   $reference The `external_reference` of the verified message.
+     * @return bool
+     */
+    private function reference_matches($order, $reference) {
+        $reference = Paylink_Signature::trim((string) $reference);
+
+        if ($reference === '') {
+            return true;
+        }
+
+        $known = array_merge($this->meta_values($order, self::META_EXTERNAL_REF), array($this->order_reference($order)));
+
+        return in_array($reference, $known, true);
+    }
+
+    /**
+     * Whether a browser return brings back the `state` its invoice was issued with.
+     *
+     * The value is not signed, so this is an extra check on the link and never a replacement for
+     * the signature. An invoice issued without one (before the plugin sent it) is not checked.
+     *
+     * @param WC_Order $order      Order found by the invoice id.
+     * @param string   $invoice_id Verified invoice id of the return.
+     * @param array    $params     Return parameters.
+     * @return bool
+     */
+    private function state_matches($order, $invoice_id, array $params) {
+        $expected = (string) $order->get_meta(self::META_STATE_PREFIX . $invoice_id);
+
+        if ($expected === '') {
+            return true;
+        }
+
+        return isset($params['state']) && is_string($params['state']) && hash_equals($expected, $params['state']);
+    }
+
+    /**
+     * Build the Idempotency-Key for one checkout request: the order key, then a short hash of
+     * the fields sent and of the order total and currency. The total is hashed because an items
+     * request carries no amount, so a changed price would otherwise keep the key. A retry of the
+     * same request for the same order carries the same key, so it never creates a duplicate
+     * GetPayIn invoice. When the details change before the shopper pays (a corrected email or
+     * address, a changed total, a changed plugin setting), the hash changes and so does the key.
+     * Depending on the integration, GetPayIn either refuses a key reused with a different request,
+     * which would leave the shopper unable to pay, or returns the first invoice again, which would
+     * charge the old details. The token and the signatures are left out of the hash; the
+     * fields are sorted so their order never matters. At most 64 characters, GetPayIn's limit.
+     *
+     * @param WC_Order $order    Order instance.
+     * @param array    $signed   The signed fields sent.
+     * @param array    $unsigned The unsigned fields sent.
+     * @return string
+     */
+    private function build_idempotency_key($order, array $signed, array $unsigned) {
+        $fields = array_merge($signed, $unsigned);
+        unset($fields['token'], $fields['signature'], $fields['signature_v2']);
+        $fields['wc_order_total'] = $this->order_total_signature($order);
+        ksort($fields);
+
+        return substr('wc_' . $order->get_order_key(), 0, 47) . '_' . substr(hash('sha256', (string) wp_json_encode($fields)), 0, 16);
+    }
+
+    /**
+     * Keep every GetPayIn invoice issued for an order, so a payment on an earlier one is still
+     * matched to the order. The order can get a new invoice when its details change before the
+     * shopper pays (the Idempotency-Key changes with them); the earlier checkout page may still be
+     * open, so a webhook for it must find the order too. When a new invoice replaces an earlier
+     * one, an order note says so.
+     *
+     * @param WC_Order $order      Order instance.
+     * @param string   $invoice_id The invoice just issued.
+     * @return void
+     */
+    private function remember_invoice($order, $invoice_id) {
+        $previous = (string) $order->get_meta(self::META_INVOICE_ID);
+        $known    = array_map(static function ($meta) {
+            return is_object($meta) && isset($meta->value) ? (string) $meta->value : (string) $meta;
+        }, (array) $order->get_meta(self::META_INVOICE_IDS, false));
+
+        if ($previous !== '' && !in_array($previous, $known, true)) {
+            $order->add_meta_data(self::META_INVOICE_IDS, $previous, false);
+            $known[] = $previous;
+        }
+
+        if (!in_array($invoice_id, $known, true)) {
+            $order->add_meta_data(self::META_INVOICE_IDS, $invoice_id, false);
+        }
+
+        if ($previous !== '' && $previous !== $invoice_id) {
+            $order->add_order_note(sprintf(
+                /* translators: 1: new GetPayIn invoice ID, 2: earlier GetPayIn invoice ID */
+                __('GetPayIn invoice %1$s replaces invoice %2$s, as the order details changed. A payment on either one is matched to this order.', 'paylink-woocommerce'),
+                $invoice_id,
+                $previous
+            ));
+        }
+    }
+
+    /**
+     * Leave an order note when a GetPayIn invoice other than the one that paid the order reports
+     * a payment or a hold: the shopper paid twice (each invoice in its own checkout page), and
+     * the merchant has to refund or release one of them. The same invoice reporting again adds
+     * nothing.
+     *
+     * @param WC_Order $order      Order instance, already paid.
+     * @param string   $invoice_id The invoice that reported the payment or hold.
+     * @return void
+     */
+    private function note_second_payment($order, $invoice_id) {
+        $paid_with = (string) $order->get_transaction_id();
+
+        if ($invoice_id === '' || $paid_with === '' || $paid_with === $invoice_id) {
+            return;
+        }
+
+        $order->add_order_note(sprintf(
+            /* translators: 1: GetPayIn invoice ID that reported a payment, 2: GetPayIn invoice ID that paid the order */
+            __('GetPayIn invoice %1$s reports a payment, but this order was already paid with invoice %2$s. The shopper may have paid twice: refund or release one of them in GetPayIn.', 'paylink-woocommerce'),
+            $invoice_id,
+            $paid_with
+        ));
+    }
+
+    /**
+     * Two decimals, the form GetPayIn reads a refund amount in: major units, so 10.5 is ten
+     * and a half pounds and is sent as "10.50", never as minor units.
+     *
+     * @param mixed $amount Amount in major units.
+     * @return string
+     */
+    private function refund_amount_string($amount) {
+        return number_format(round((float) $amount, 2), 2, '.', '');
+    }
+
+    /**
+     * Refund an order through GetPayIn, in full or in part (WooCommerce calls this from the
+     * order's Refund button). The amount is sent in the order currency, in major units. The
+     * request carries an Idempotency-Key that is stored on the order, with the amount, before the
+     * call. When the answer is lost (a timeout, a dropped connection, a server error) the record
+     * stays, and the next refund of the same amount reuses its key, so GetPayIn answers with the
+     * first refund instead of taking the money out twice. The record also stays after a refusal,
+     * since a refused refund leaves nothing behind at GetPayIn and a repeat of one that went
+     * through is answered "Refund already processed."; it ends with a success or after a day.
+     * The plugin's own `invoice.refunded` webhook is expected from the moment the call is made,
+     * so it is not recorded a second time whether it arrives before or after the reply. The
+     * expectation ends when GetPayIn refuses the refund, so it cannot swallow a dashboard refund.
+     *
+     * @param int        $order_id Order ID.
+     * @param float|null $amount   Amount to refund.
+     * @param string     $reason   Reason given by the merchant.
+     * @return bool|WP_Error
+     */
+    public function process_refund($order_id, $amount = null, $reason = '') {
+        $order = wc_get_order($order_id);
+
+        if (!$order) {
+            return new WP_Error('paylink_refund_failed', __('Order not found.', 'paylink-woocommerce'));
+        }
+
+        $invoice_id = (string) $order->get_transaction_id();
+        if ($invoice_id === '') {
+            $invoice_id = (string) $order->get_meta(self::META_INVOICE_ID);
+        }
+
+        if ($invoice_id === '' || !is_numeric($amount) || (float) $amount < 0.01) {
+            return new WP_Error('paylink_refund_failed', __('Enter a refund amount of at least 0.01 for an order paid with GetPayIn.', 'paylink-woocommerce'));
+        }
+
+        $formatted = $this->refund_amount_string($amount);
+        $pending   = $this->pending_refund($order, $formatted);
+
+        if ($pending !== null && $pending[3] === 'booked') {
+            $this->log(sprintf('Refund of %s for order #%d is not sent again: GetPayIn already reported it.', $formatted, $order->get_id()), 'warning');
+
+            return new WP_Error('paylink_refund_failed', __('This refund was already made in GetPayIn. It is recorded in the order, so it is not sent again. To refund the same amount again, make a new refund in the GetPayIn dashboard.', 'paylink-woocommerce'));
+        }
+
+        $key = $pending !== null ? $pending[1] : '';
+
+        if ($key === '') {
+            $key = 'wc_refund_' . (int) $order_id . '_' . substr(hash('sha256', $invoice_id . '|' . $formatted . '|' . wp_generate_password(32, false, false)), 0, 16);
+            $order->add_meta_data(self::META_PENDING_REFUNDS, $formatted . '|' . $key . '|' . time(), false);
+            $order->add_meta_data(self::META_OWN_REFUNDS, $formatted . '|' . time(), false);
+        } else {
+            $this->ensure_own_refund($order, $formatted);
+        }
+
+        $this->set_pending_refund_state($order, $formatted, 'waiting');
+        $open = $this->count_own_refunds($order, $formatted);
+        $order->save();
+
+        $result = $this->api()->refund($invoice_id, $formatted, $key);
+
+        if (empty($result['ok'])) {
+            $error = isset($result['error']) ? $result['error'] : __('unknown error', 'paylink-woocommerce');
+            $this->log(sprintf('Refund of %s for order #%d failed: %s', $formatted, $order->get_id(), $error), 'error');
+
+            if ($this->refund_answer_is_definite($result)) {
+                $this->take_own_refund($order, $formatted);
+                $order->save();
+
+                return new WP_Error('paylink_refund_failed', wp_strip_all_tags($error));
+            }
+
+            return $this->refund_answer_lost($order, $formatted, wp_strip_all_tags($error), $open);
+        }
+
+        $this->forget_pending_refund($order, $formatted);
+        $order->add_order_note(sprintf(
+            /* translators: 1: amount, 2: currency, 3: GetPayIn invoice ID */
+            __('GetPayIn refunded %1$s %2$s (invoice %3$s).', 'paylink-woocommerce'),
+            $formatted,
+            $order->get_currency(),
+            $invoice_id
+        ));
+        $order->save();
+
+        return true;
+    }
+
+    /**
+     * The end of a refund call whose answer settles nothing. The order is read again first: the
+     * plugin's own `invoice.refunded` webhook may have come while the call was open and used the
+     * marker, which proves GetPayIn took the refund, so WooCommerce keeps its refund (true). That
+     * proof holds only when this call's marker was the only open one of the amount when the call
+     * started: with two open, the webhook that used one may belong to an earlier refund. Otherwise the pending record is marked "lost", so a webhook that arrives later is booked
+     * instead of being taken for the answer to this call, and the merchant gets an error.
+     *
+     * @param WC_Order $order  Order instance.
+     * @param string   $amount Refund amount, two decimals.
+     * @param string   $error  Plain-text error of the call.
+     * @param int      $open   Open own-refund markers of this amount when the call started.
+     * @return bool|WP_Error
+     */
+    private function refund_answer_lost($order, $amount, $error, $open = 1) {
+        $current = wc_get_order($order->get_id());
+        $order   = $current ? $current : $order;
+        $marked  = false;
+
+        foreach ($this->fresh_refund_records($order, self::META_OWN_REFUNDS) as $parts) {
+            $marked = $marked || $parts[0] === $amount;
+        }
+
+        if (!$marked && $open === 1) {
+            $this->forget_pending_refund($order, $amount);
+            $order->add_order_note(sprintf(
+                /* translators: 1: amount, 2: currency */
+                __('GetPayIn reported the refund of %1$s %2$s although the answer to the request was lost, so WooCommerce keeps it.', 'paylink-woocommerce'),
+                $amount,
+                $order->get_currency()
+            ));
+            $order->save();
+
+            return true;
+        }
+
+        $this->set_pending_refund_state($order, $amount, 'lost');
+        $order->save();
+
+        return new WP_Error('paylink_refund_failed', $error);
+    }
+
+    /**
+     * The refund records of an order that are still fresh, as lists of their parts. A record is
+     * `amount|key|time` or `amount|key|time|state` (pending; state is `lost` or `booked`, and
+     * none means the call is waiting for its answer) or `amount|time` (own). One older than the memory time, or
+     * one in an earlier format, is dropped from the order here.
+     *
+     * @param WC_Order $order Order instance.
+     * @param string   $meta  META_PENDING_REFUNDS or META_OWN_REFUNDS.
+     * @return array[]
+     */
+    private function fresh_refund_records($order, $meta) {
+        $all   = $this->meta_values($order, $meta);
+        $fresh = array();
+
+        $time_at = $meta === self::META_PENDING_REFUNDS ? 2 : 1;
+
+        foreach ($all as $record) {
+            $parts = explode('|', $record);
+
+            if (count($parts) > $time_at && (int) $parts[$time_at] > time() - self::REFUND_MEMORY_TTL) {
+                $fresh[] = $parts;
+            }
+        }
+
+        if (count($fresh) !== count($all)) {
+            $order->delete_meta_data($meta);
+            foreach ($fresh as $parts) {
+                $order->add_meta_data($meta, implode('|', $parts), false);
+            }
+        }
+
+        return $fresh;
+    }
+
+    /**
+     * The pending refund of this amount: its Idempotency-Key (sending the next refund of that
+     * amount with it makes GetPayIn answer with the first refund instead of taking the money out
+     * a second time) and its state: `waiting` while the call has no answer, `lost` once the call
+     * ended without one, `booked` once a webhook for it was recorded in WooCommerce.
+     *
+     * @param WC_Order $order  Order instance.
+     * @param string   $amount Refund amount, two decimals.
+     * @return array|null Amount, key, time, state; null when there is none.
+     */
+    private function pending_refund($order, $amount) {
+        foreach ($this->fresh_refund_records($order, self::META_PENDING_REFUNDS) as $parts) {
+            if ($parts[0] === $amount) {
+                return array($parts[0], $parts[1], $parts[2], isset($parts[3]) && $parts[3] !== '' ? $parts[3] : 'waiting');
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Set the state of the pending refund of this amount. A record that is not there is left
+     * alone.
+     *
+     * @param WC_Order $order  Order instance.
+     * @param string   $amount Refund amount, two decimals.
+     * @param string   $state  waiting, lost or booked.
+     * @return void
+     */
+    private function set_pending_refund_state($order, $amount, $state) {
+        $records = $this->fresh_refund_records($order, self::META_PENDING_REFUNDS);
+
+        $order->delete_meta_data(self::META_PENDING_REFUNDS);
+
+        foreach ($records as $parts) {
+            if ($parts[0] === $amount) {
+                $parts = array($parts[0], $parts[1], $parts[2]) + ($state === 'waiting' ? array() : array(3 => $state));
+            }
+
+            $order->add_meta_data(self::META_PENDING_REFUNDS, implode('|', $parts), false);
+        }
+    }
+
+    /**
+     * Forget the pending refund of this amount: GetPayIn accepted it, so its key is not needed
+     * again.
+     *
+     * @param WC_Order $order  Order instance.
+     * @param string   $amount Refund amount, two decimals.
+     * @return void
+     */
+    private function forget_pending_refund($order, $amount) {
+        $keep = array_filter($this->fresh_refund_records($order, self::META_PENDING_REFUNDS), static function ($parts) use ($amount) {
+            return $parts[0] !== $amount;
+        });
+
+        $order->delete_meta_data(self::META_PENDING_REFUNDS);
+        foreach ($keep as $parts) {
+            $order->add_meta_data(self::META_PENDING_REFUNDS, implode('|', $parts), false);
+        }
+    }
+
+    /**
+     * Take one own-refund marker of this amount off the order, if there is one: the webhook of
+     * a refund the plugin sent is expected once, and a marker whose refund failed is removed so
+     * it cannot swallow a later refund of the same amount made in the dashboard.
+     *
+     * @param WC_Order $order  Order instance.
+     * @param string   $amount Refund amount, two decimals.
+     * @return bool Whether a marker was taken.
+     */
+    private function take_own_refund($order, $amount) {
+        $records = $this->fresh_refund_records($order, self::META_OWN_REFUNDS);
+        $taken   = false;
+        $keep    = array();
+
+        foreach ($records as $parts) {
+            if (!$taken && $parts[0] === $amount) {
+                $taken = true;
+                continue;
+            }
+            $keep[] = $parts;
+        }
+
+        $order->delete_meta_data(self::META_OWN_REFUNDS);
+        foreach ($keep as $parts) {
+            $order->add_meta_data(self::META_OWN_REFUNDS, implode('|', $parts), false);
+        }
+
+        return $taken;
+    }
+
+    /**
+     * How many own-refund markers of this amount are on the order.
+     *
+     * @param WC_Order $order  Order instance.
+     * @param string   $amount Refund amount, two decimals.
+     * @return int
+     */
+    private function count_own_refunds($order, $amount) {
+        $count = 0;
+
+        foreach ($this->fresh_refund_records($order, self::META_OWN_REFUNDS) as $parts) {
+            $count += $parts[0] === $amount ? 1 : 0;
+        }
+
+        return $count;
+    }
+
+    /**
+     * Whether a failed refund call got an answer from GetPayIn that settles it: a refusal, not
+     * a lost connection, a timeout, a server error, a rate limit (429), a conflict (409), the
+     * 422 that says another operation is in progress, or the 422 that says the refund was sent to
+     * the bank but could not be confirmed, where the refund may have been taken or may still be
+     * taken.
+     *
+     * @param array $result Result of Paylink_Api::refund().
+     * @return bool
+     */
+    private function refund_answer_is_definite(array $result) {
+        $status  = isset($result['status']) ? (int) $result['status'] : 0;
+        $message = isset($result['error']) && is_string($result['error']) ? $result['error'] : '';
+
+        if ($status < 400 || $status >= 500 || in_array($status, array(408, 409, 429), true)) {
+            return false;
+        }
+
+        return stripos($message, 'in progress') === false && stripos($message, 'could not be confirmed') === false;
+    }
+
+    /**
+     * Make sure one own-refund marker of this amount is on the order, so the webhook of the
+     * refund about to be sent is told from a dashboard refund. Used when a repeat reuses its key:
+     * it adds one only when the earlier marker was used or removed. A new key always adds its own.
+     *
+     * @param WC_Order $order  Order instance.
+     * @param string   $amount Refund amount, two decimals.
+     * @return void
+     */
+    private function ensure_own_refund($order, $amount) {
+        foreach ($this->fresh_refund_records($order, self::META_OWN_REFUNDS) as $parts) {
+            if ($parts[0] === $amount) {
+                return;
+            }
+        }
+
+        $order->add_meta_data(self::META_OWN_REFUNDS, $amount . '|' . time(), false);
+    }
+
+    /**
+     * Record an `invoice.refunded` webhook on the order.
+     *
+     * Read only when the event was verified (`signature_v2`). A refund the plugin made itself was recorded by WooCommerce when it was asked for,
+     * so the first webhook of that amount is matched to it and nothing is added. When the answer
+     * to that call was lost, WooCommerce dropped its refund, so the webhook is recorded with a
+     * note and the pending record is marked booked. Any other refund (made in the GetPayIn
+     * dashboard) is recorded as a WooCommerce refund. Two partial refunds are told apart by
+     * their delivery, and a redelivery of the same one is ignored.
+     *
+     * @param WC_Order $order   Order instance.
+     * @param array    $payload Verified, normalized webhook.
+     * @return void
+     */
+    private function record_refund_webhook($order, array $payload) {
+        $amount = $payload['refund_amount'];
+
+        if (!is_numeric($amount) || (float) $amount <= 0) {
+            $order->add_order_note(__('GetPayIn reported a refund without an amount. Reconcile it in WooCommerce if required.', 'paylink-woocommerce'));
+
+            return;
+        }
+
+        $amount   = $this->refund_amount_string($amount);
+        $delivery = $payload['event_triggered_at'] . '|' . $amount;
+
+        if (in_array($delivery, $this->meta_values($order, self::META_REFUND_EVENTS), true)) {
+            return;
+        }
+
+        $order->add_meta_data(self::META_REFUND_EVENTS, $delivery, false);
+
+        $lost = $this->pending_refund($order, $amount);
+        $lost = $lost !== null && $lost[3] === 'lost';
+
+        if ($lost) {
+            $this->set_pending_refund_state($order, $amount, 'booked');
+            $this->take_own_refund($order, $amount);
+        } elseif ($this->take_own_refund($order, $amount)) {
+            $order->save();
+
+            return;
+        }
+
+        $order->save();
+
+        if ($lost) {
+            $order->add_order_note(sprintf(
+                /* translators: 1: amount, 2: currency */
+                __('GetPayIn reports the refund of %1$s %2$s that WooCommerce asked for. The answer to the request was lost, so the refund is recorded now.', 'paylink-woocommerce'),
+                $amount,
+                $order->get_currency()
+            ));
+        }
+
+        if (!function_exists('wc_create_order_refund')) {
+            $order->add_order_note(sprintf(
+                /* translators: %s: refund amount */
+                __('GetPayIn reported a refund of %s. Reconcile it in WooCommerce if required.', 'paylink-woocommerce'),
+                $amount
+            ));
+
+            return;
+        }
+
+        $refund = wc_create_order_refund(array(
+            'order_id'       => $order->get_id(),
+            'amount'         => $amount,
+            'reason'         => $lost ? __('Refunded in GetPayIn; the answer to the refund request was lost.', 'paylink-woocommerce') : __('Refunded in the GetPayIn dashboard.', 'paylink-woocommerce'),
+            'refund_payment' => false,
+        ));
+
+        if (is_wp_error($refund)) {
+            $order->add_order_note(sprintf(
+                /* translators: 1: refund amount, 2: error */
+                __('GetPayIn reported a refund of %1$s that could not be recorded: %2$s', 'paylink-woocommerce'),
+                $amount,
+                $refund->get_error_message()
+            ));
+        }
+    }
+
+    /**
+     * Capture or release an authorized payment when the merchant acts on the order.
+     *
+     * With Payment action set to Authorize, the order waits on hold with the shopper's funds held
+     * and not taken. Moving it on to Processing or Completed captures the payment (settle, for
+     * the order total); moving it to Cancelled or Failed releases the hold (reverse
+     * authorization). A capture that GetPayIn refuses puts the order back on hold with a note, so
+     * an order is never shipped on a payment that was not taken. An order that holds no
+     * authorization, or that is not paid with this gateway, is left alone.
+     *
+     * @param int      $order_id Order ID.
+     * @param string   $from     Previous status, without the wc- prefix.
+     * @param string   $to       New status, without the wc- prefix.
+     * @param WC_Order $order    Order instance.
+     * @return void
+     */
+    public function handle_status_change($order_id, $from, $to, $order = null) {
+        if (!$order instanceof WC_Order) {
+            $order = wc_get_order($order_id);
+        }
+
+        if (!$order instanceof WC_Order || $order->get_payment_method() !== self::GATEWAY_ID || $from !== 'on-hold') {
+            return;
+        }
+
+        $invoice_id = (string) $order->get_meta(self::META_AUTHORIZED);
+
+        if ($invoice_id === '') {
+            return;
+        }
+
+        if (in_array($to, array('processing', 'completed'), true)) {
+            $this->capture_authorization($order, $invoice_id);
+        } elseif (in_array($to, array('cancelled', 'failed'), true)) {
+            $this->release_authorization($order, $invoice_id);
+        }
+    }
+
+    /**
+     * Capture an authorized invoice for the order total.
+     *
+     * @param WC_Order $order      Order instance.
+     * @param string   $invoice_id Authorized GetPayIn invoice.
+     * @return void
+     */
+    private function capture_authorization($order, $invoice_id) {
+        $amount = $this->normalize_amount($order->get_total(), $order->get_currency());
+        $result = $this->api()->settle($invoice_id, $amount);
+
+        if (empty($result['ok'])) {
+            $error = isset($result['error']) ? $result['error'] : __('unknown error', 'paylink-woocommerce');
+            $this->log(sprintf('Capture of invoice %s for order #%d failed: %s', $invoice_id, $order->get_id(), $error), 'error');
+            $order->update_status('on-hold', sprintf(
+                /* translators: %s: error detail from GetPayIn */
+                __('GetPayIn could not capture the authorized payment: %s. The order is back on hold.', 'paylink-woocommerce'),
+                wp_strip_all_tags($error)
+            ));
+
+            return;
+        }
+
+        $order->delete_meta_data(self::META_AUTHORIZED);
+        $order->set_transaction_id($invoice_id);
+        $order->save();
+        $order->add_order_note(sprintf(
+            /* translators: 1: amount, 2: currency, 3: GetPayIn invoice ID */
+            __('GetPayIn captured %1$s %2$s (invoice %3$s).', 'paylink-woocommerce'),
+            $amount,
+            $order->get_currency(),
+            $invoice_id
+        ));
+        $this->log(sprintf('Captured invoice %s for order #%d', $invoice_id, $order->get_id()));
+    }
+
+    /**
+     * Release the hold of an authorized invoice.
+     *
+     * @param WC_Order $order      Order instance.
+     * @param string   $invoice_id Authorized GetPayIn invoice.
+     * @return void
+     */
+    private function release_authorization($order, $invoice_id) {
+        $result = $this->api()->reverse_authorization($invoice_id);
+
+        if (empty($result['ok'])) {
+            $error = isset($result['error']) ? $result['error'] : __('unknown error', 'paylink-woocommerce');
+            $this->log(sprintf('Release of invoice %s for order #%d failed: %s', $invoice_id, $order->get_id(), $error), 'error');
+            $order->add_order_note(sprintf(
+                /* translators: %s: error detail from GetPayIn */
+                __('GetPayIn could not release the held funds: %s. Release them from your GetPayIn dashboard.', 'paylink-woocommerce'),
+                wp_strip_all_tags($error)
+            ));
+
+            return;
+        }
+
+        $order->delete_meta_data(self::META_AUTHORIZED);
+        $this->add_meta_value($order, self::META_RELEASED, $invoice_id);
+        $order->save();
+        $order->add_order_note(sprintf(
+            /* translators: %s: GetPayIn invoice ID */
+            __('GetPayIn released the held funds (invoice %s).', 'paylink-woocommerce'),
+            $invoice_id
+        ));
+    }
+
+    /**
+     * Handle webhook from GetPayIn. A `card_token.` event whose `signature_v2` verifies is answered
+     * 200 and ignored: this version of the plugin does not keep cards, so there is nothing to do
+     * and nothing to retry. A body that only the old `signature` vouches for carries no trusted
+     * event, so it is handled by its four core fields.
      */
     public function handle_webhook() {
         if (!isset($_SERVER['REQUEST_METHOD']) || strtoupper($_SERVER['REQUEST_METHOD']) !== 'POST') {
@@ -1681,16 +2541,22 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
         $this->log('Webhook received raw payload: ' . $this->redact_payload_for_log($payload));
 
-        if (!$this->verify_signed_payload($payload)) {
+        $normalized = $this->verified_callback($payload, Paylink_Signature::CONTEXT_WEBHOOK);
+
+        if ($normalized === null) {
             $this->log('Invalid webhook signature — request rejected', 'error');
             status_header(401);
             exit;
         }
 
-        $normalized = $this->normalize_gateway_payload($payload);
+        if ($this->is_ignored_event($normalized['event'])) {
+            $this->log(sprintf('Webhook event %s ignored.', $normalized['event']));
+            status_header(200);
+            exit;
+        }
 
         if (empty($normalized['invoice_id']) || empty($normalized['status'])) {
-            $this->log('Webhook missing required fields after normalisation', 'warning');
+            $this->log('Webhook missing required fields after normalization', 'warning');
             status_header(400);
             exit;
         }
@@ -1698,14 +2564,17 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         // Subscription lifecycle events bill a fresh invoice id per cycle that maps to
         // no local order; hand them to the subscriptions layer, which correlates by
         // mandate id instead. Returns true when it has handled the event.
-        if (isset($payload['mandate_id']) && (string) $payload['mandate_id'] !== '') {
+        $verified = isset($normalized['raw']) && is_array($normalized['raw']) ? $normalized['raw'] : array();
+
+        if (isset($verified['mandate_id']) && (string) $verified['mandate_id'] !== '') {
             /**
              * @param bool  $handled    Whether the subscriptions layer handled the event.
-             * @param array $payload    Raw verified webhook payload.
-             * @param array $normalized Normalised invoice_id/status view.
+             * @param array $payload    Verified webhook payload. A webhook that only the old
+             *                          `signature` vouches for carries its core fields alone.
+             * @param array $normalized Normalized invoice_id/status view.
              * @param self  $gateway    Gateway instance.
              */
-            $handled = apply_filters('paylink_handle_subscription_webhook', false, $payload, $normalized, $this);
+            $handled = apply_filters('paylink_handle_subscription_webhook', false, $verified, $normalized, $this);
             if ($handled) {
                 status_header(200);
                 exit;
@@ -1716,6 +2585,71 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
         status_header(200);
         exit;
+    }
+
+    /**
+     * Whether a verified webhook event is one this version of the plugin leaves alone: the
+     * `card_token.` events, which only concern cards kept for a later payment.
+     *
+     * @param string $event Verified event name, or ''.
+     * @return bool
+     */
+    private function is_ignored_event($event) {
+        return strpos((string) $event, 'card_token.') === 0;
+    }
+
+    /**
+     * Problems with the webhook URL this store sends (or would have to register) to GetPayIn.
+     * GetPayIn delivers a webhook only to a public https URL and does not follow a redirect,
+     * so a URL that is not https, or whose host or scheme the site redirects to another, never
+     * arrives and the orders are not updated by webhook.
+     *
+     * @return string[] Messages for the merchant; empty when the URL looks deliverable.
+     */
+    public function webhook_url_warnings() {
+        $warnings = array();
+        $webhook  = home_url('/?wc-api=' . self::WEBHOOK_ROUTE);
+        $home     = wp_parse_url(home_url('/'));
+        $site     = wp_parse_url(site_url('/'));
+
+        if (strtolower((string) wp_parse_url($webhook, PHP_URL_SCHEME)) !== 'https') {
+            $warnings[] = sprintf(
+                /* translators: %s: webhook URL */
+                __('Your webhook URL (%s) is not https. GetPayIn only delivers webhooks to public https addresses, so payment confirmations will not reach this store. Serve the site over https and set both WordPress Address and Site Address to https.', 'paylink-woocommerce'),
+                $webhook
+            );
+        }
+
+        if (
+            isset($home['scheme'], $home['host'], $site['scheme'], $site['host'])
+            && (strtolower($home['scheme']) !== strtolower($site['scheme']) || strtolower($home['host']) !== strtolower($site['host']))
+        ) {
+            $warnings[] = sprintf(
+                /* translators: 1: Site Address, 2: WordPress Address */
+                __('Your Site Address (%1$s) and WordPress Address (%2$s) differ in scheme or host, so a request to the webhook URL is likely to be redirected. GetPayIn does not follow redirects, so the webhook would not be delivered. Make them the same.', 'paylink-woocommerce'),
+                home_url('/'),
+                site_url('/')
+            );
+        }
+
+        return $warnings;
+    }
+
+    /**
+     * Show the webhook URL warnings on this gateway's settings screen.
+     *
+     * @return void
+     */
+    public function maybe_show_webhook_url_notice() {
+        $section = isset($_GET['section']) ? sanitize_text_field(wp_unslash($_GET['section'])) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+
+        if ($section !== $this->id || !current_user_can('manage_woocommerce')) {
+            return;
+        }
+
+        foreach ($this->webhook_url_warnings() as $warning) {
+            printf('<div class="notice notice-warning"><p>%s</p></div>', esc_html($warning));
+        }
     }
 
     /**
@@ -1806,11 +2740,22 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
     /**
      * Handle customer redirect after GetPayIn checkout.
+     *
+     * The link passes through the shopper's browser, so nothing on it is believed until the
+     * signature has been checked. The order is then found, and its status read, from the
+     * signed fields only.
      */
     public function handle_payment_return() {
         $params     = $this->collect_return_params();
-        $normalized = $this->normalize_gateway_payload($params);
-        $signature  = $normalized['signature'];
+        $normalized = $this->verified_callback($params, Paylink_Signature::CONTEXT_REDIRECT);
+
+        if ($normalized === null) {
+            $this->log('Payment return refused: the signature is missing or does not verify.', 'error');
+            wc_add_notice(__('We could not verify the payment confirmation. If your payment was completed it will be confirmed by webhook shortly.', 'paylink-woocommerce'), 'notice');
+            $this->redirect_after_return(false);
+            return;
+        }
+
         $invoice_id = $normalized['invoice_id'];
         $status     = $normalized['status'];
 
@@ -1836,14 +2781,28 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             return;
         }
 
-        // Fail closed: if a hash token is configured we MUST be able to verify the signature.
-        if (!empty($this->hash_token)) {
-            if (empty($signature) || !$this->verify_signed_payload($params)) {
-                $this->log(sprintf('Return signature verification failed for invoice ID %s — refusing to update order.', $invoice_id), 'error');
-                wc_add_notice(__('We could not verify the payment confirmation. If your payment was completed it will be confirmed by webhook shortly.', 'paylink-woocommerce'), 'notice');
-                $this->redirect_after_return($order, true);
+        if (!$this->reference_matches($order, $normalized['external_reference'])) {
+            $this->log(sprintf('Return for invoice %s names another order (reference %s), so order #%d is left unchanged.', $invoice_id, $normalized['external_reference'], $order->get_id()), 'error');
+            wc_add_notice(__('We could not verify the payment confirmation. If your payment was completed it will be confirmed by webhook shortly.', 'paylink-woocommerce'), 'notice');
+            $this->redirect_after_return(false);
+            return;
+        }
+
+        if (!$this->state_matches($order, $invoice_id, $params)) {
+            $this->log(sprintf('Return for invoice %s brought a different state, so order #%d is left unchanged.', $invoice_id, $order->get_id()), 'error');
+            wc_add_notice(__('We could not verify the payment confirmation. If your payment was completed it will be confirmed by webhook shortly.', 'paylink-woocommerce'), 'notice');
+            $this->redirect_after_return(false);
+            return;
+        }
+
+        if (strtolower($status) === 'unpaid' && !$order->is_paid() && !$this->holds_authorization($order)) {
+            if (!$this->invoice_is_paid($invoice_id)) {
+                wc_add_notice(__('We could not confirm this payment yet. If you were charged, your order updates automatically.', 'paylink-woocommerce'), 'notice');
+                $this->redirect_after_return($order, false, true);
                 return;
             }
+
+            $status = 'PAID';
         }
 
         $result = $this->update_order_status_from_gateway($order, $status, 'redirect', $invoice_id);
@@ -1864,8 +2823,18 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 $this->redirect_after_return($order, false, true);
                 return;
 
+            case 'late':
+                wc_add_notice(__('This order was cancelled before your payment arrived, so it was not applied. If you were charged, the store will look into it.', 'paylink-woocommerce'), 'notice');
+                $this->redirect_after_return($order, false);
+                return;
+
             case 'pending':
                 wc_add_notice(__('Payment is still pending. We will update your order once GetPayIn confirms the result.', 'paylink-woocommerce'), 'notice');
+                $this->redirect_after_return($order, true);
+                return;
+
+            case 'installment':
+                wc_add_notice(__('Your first installment was received. Your order will be completed when the plan is paid in full.', 'paylink-woocommerce'), 'success');
                 $this->redirect_after_return($order, true);
                 return;
 
@@ -1882,72 +2851,29 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * Verify a GetPayIn callback signature (redirect return OR server webhook).
+     * Ask GetPayIn whether an invoice is paid, for a browser return that says UNPAID. A decline
+     * and a payment GetPayIn is still confirming with the bank look the same on the link, and
+     * the wording that tells them apart is translated for the shopper, so the link's message is
+     * never read. The invoice is asked instead: GetPayIn may have found the payment by now.
+     * Anything but a clear PAID, including a status check that fails, means "not confirmed":
+     * the order is left as it is and the shopper is sent back to its pay page, which reuses the
+     * same invoice, so GetPayIn's hold on a payment it is still checking stops a second charge.
      *
-     * The server signs the concatenated VALUES of an ordered subset of the payload,
-     * with no separator, and delivers the signature IN the payload (there is no
-     * signature header). The signed fields are, in order:
-     *
-     *   success, invoice_id, invoice_status, message
-     *
-     * plus, for subscription.* events only (detected by a present `mandate_id`):
-     *
-     *   mandate_id, external_reference, subscription_status
-     *
-     * `event`, `event_triggered_at`, `timezone`, `auth_code`, `refund_amount`,
-     * `refund_currency` and `signature` itself are excluded from the signature.
-     *
-     * @param array $params Decoded callback payload.
-     * @return bool
+     * @param string $invoice_id Verified invoice id of the return.
+     * @return bool True only when GetPayIn reports the invoice PAID.
      */
-    private function verify_signed_payload(array $params) {
-        if (empty($this->hash_token)) {
+    private function invoice_is_paid($invoice_id) {
+        $check = $this->api()->check_status($invoice_id);
+
+        if (empty($check['ok'])) {
+            $this->log(sprintf('Status check for invoice %s failed, so the payment is not confirmed.', $invoice_id), 'warning');
+
             return false;
         }
 
-        $signature = isset($params['signature']) ? (string) $params['signature'] : '';
-        if ($signature === '') {
-            return false;
-        }
+        $paid_status = strtoupper(isset($check['data']['paid_status']) && is_scalar($check['data']['paid_status']) ? (string) $check['data']['paid_status'] : '');
 
-        $ordered = array(
-            $this->param_string($params, 'success'),
-            $this->param_string($params, 'invoice_id'),
-            $this->param_string($params, 'invoice_status'),
-            $this->param_string($params, 'message'),
-        );
-
-        if (array_key_exists('mandate_id', $params)) {
-            $ordered[] = $this->param_string($params, 'mandate_id');
-            $ordered[] = $this->param_string($params, 'external_reference');
-            $ordered[] = $this->param_string($params, 'subscription_status');
-        }
-
-        $expected = base64_encode(hash_hmac('sha256', implode('', $ordered), $this->hash_token, true));
-
-        return hash_equals($expected, $signature);
-    }
-
-    /**
-     * Stringify a single payload value for signature reconstruction, matching PHP's
-     * `implode` coercion on the server (missing/null → '', bool → '1'/'0').
-     *
-     * @param array  $params Payload.
-     * @param string $key    Field name.
-     * @return string
-     */
-    private function param_string(array $params, $key) {
-        if (!array_key_exists($key, $params)) {
-            return '';
-        }
-
-        $value = $params[$key];
-
-        if (is_bool($value)) {
-            return $value ? '1' : '0';
-        }
-
-        return is_scalar($value) ? (string) $value : '';
+        return $paid_status === 'PAID';
     }
 
     /**
@@ -1977,16 +2903,27 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     /**
      * Process webhook payment status update.
      *
-     * @param array $payload Normalised payload.
+     * @param array $payload Normalized payload.
      */
     private function process_webhook_payment($payload) {
         $invoice_id = $payload['invoice_id'];
-        $status     = $payload['status'];
+        $status     = $this->status_for_event(isset($payload['event']) ? (string) $payload['event'] : '', $payload['status']);
 
         $order = $this->find_order_by_invoice_id($invoice_id);
 
         if (!$order) {
             $this->log('Order not found for invoice ID: ' . $invoice_id, 'warning');
+            return;
+        }
+
+        if (!$this->reference_matches($order, $payload['external_reference'])) {
+            $this->log(sprintf('Webhook for invoice %s names another order (reference %s), so order #%d is left unchanged.', $invoice_id, $payload['external_reference'], $order->get_id()), 'error');
+            return;
+        }
+
+        if (isset($payload['event']) && $payload['event'] === 'invoice.refunded') {
+            $this->record_refund_webhook($order, $payload);
+
             return;
         }
 
@@ -2037,7 +2974,11 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * Locate an order using the stored GetPayIn invoice ID.
+     * Locate an order using a GetPayIn invoice ID issued for it: the current one, or an earlier
+     * one the order kept when its details changed.
+     *
+     * Looked up with `meta_key` and `meta_value`, one key at a time, which both order storages
+     * honor.
      *
      * @param string $invoice_id GetPayIn invoice identifier.
      * @return WC_Order|false
@@ -2047,18 +2988,19 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             return false;
         }
 
-        $orders = wc_get_orders(array(
-            'limit'      => 1,
-            'meta_query' => array(
-                array(
-                    'key'     => self::META_INVOICE_ID,
-                    'value'   => $invoice_id,
-                    'compare' => '=',
-                ),
-            ),
-        ));
+        foreach (array(self::META_INVOICE_ID, self::META_INVOICE_IDS) as $meta_key) {
+            $orders = wc_get_orders(array(
+                'limit'      => 1,
+                'meta_key'   => $meta_key,
+                'meta_value' => (string) $invoice_id,
+            ));
 
-        return !empty($orders) ? $orders[0] : false;
+            if (!empty($orders)) {
+                return $orders[0];
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -2068,7 +3010,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * @param string   $status     Status string from GetPayIn.
      * @param string   $source     Notification source (webhook|redirect).
      * @param string   $invoice_id Invoice identifier from GetPayIn.
-     * @return string Normalised result (success|authorized|failed|pending|retry|refunded|unknown).
+     * @return string Normalized result (success|authorized|failed|late|pending|installment|retry|refunded|unknown). `late` is an authorization that came after the order was cancelled or its invoice released.
      */
     private function update_order_status_from_gateway($order, $status, $source, $invoice_id = '') {
         if (!$order instanceof WC_Order) {
@@ -2085,6 +3027,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             case 'paid':
             case 'processing':
                 if (!$order->is_paid()) {
+                    $order->delete_meta_data(self::META_AUTHORIZED);
+                    $order->update_meta_data(self::META_INVOICE_ID, (string) $invoice_id);
                     $order->payment_complete($invoice_id);
                     $order->add_order_note(sprintf(
                         /* translators: %s: notification context */
@@ -2103,6 +3047,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                     do_action('paylink_payment_completed', $order, $invoice_id, $source);
                 } else {
                     $this->log(sprintf('Order #%d already marked paid (source: %s, status: %s)', $order->get_id(), $source, $normalized_status));
+                    $this->note_second_payment($order, (string) $invoice_id);
                 }
                 return 'success';
 
@@ -2114,6 +3059,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 if (!$order->is_paid()) {
                     $order->delete_meta_data(self::META_CHECKOUT_URL);
                     $order->delete_meta_data(self::META_CHECKOUT_EXPIRES);
+                    $order->delete_meta_data(self::META_CHECKOUT_TOTAL);
                     $order->update_status('failed', sprintf(
                         /* translators: %s: notification context */
                         __('Payment failed via GetPayIn (%s).', 'paylink-woocommerce'),
@@ -2136,6 +3082,18 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 return 'failed';
 
             case 'unpaid':
+                if ($order->is_paid()) {
+                    $this->log(sprintf('Ignored unpaid status for already paid order #%d (source: %s)', $order->get_id(), $source));
+
+                    return 'success';
+                }
+
+                if ($this->holds_authorization($order)) {
+                    $this->log(sprintf('Ignored unpaid status for order #%d, which holds an authorization (source: %s)', $order->get_id(), $source));
+
+                    return 'authorized';
+                }
+
                 $order->update_status('pending', sprintf(
                     /* translators: %s: notification context */
                     __('Payment marked unpaid via GetPayIn (%s).', 'paylink-woocommerce'),
@@ -2144,9 +3102,53 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 $this->log(sprintf('Payment marked unpaid for order #%d (status: %s, source: %s)', $order->get_id(), $normalized_status, $source));
                 return 'retry';
 
+            case 'partially_paid':
+                if ($order->is_paid()) {
+                    return 'success';
+                }
+
+                if (!$order->has_status('on-hold')) {
+                    $order->update_status('on-hold', sprintf(
+                        /* translators: %s: notification context */
+                        __('Installment plan active via GetPayIn (%s). The order completes when the plan is paid in full.', 'paylink-woocommerce'),
+                        $context
+                    ));
+                }
+                return 'installment';
+
+            case 'installment_failed':
+                $order->add_order_note(sprintf(
+                    /* translators: %s: notification context */
+                    __('An installment payment failed via GetPayIn (%s). GetPayIn may retry it.', 'paylink-woocommerce'),
+                    $context
+                ));
+                return 'installment';
+
+            case 'installment_suspended':
+                if (!$order->is_paid()) {
+                    $order->update_status('on-hold', sprintf(
+                        /* translators: %s: notification context */
+                        __('Installment plan suspended via GetPayIn (%s).', 'paylink-woocommerce'),
+                        $context
+                    ));
+                }
+                return 'installment';
+
             case 'pending':
             case 'initiated':
             case 'in_progress':
+                if ($order->is_paid()) {
+                    $this->log(sprintf('Ignored pending status for already paid order #%d (source: %s)', $order->get_id(), $source));
+
+                    return 'success';
+                }
+
+                if ($this->holds_authorization($order)) {
+                    $this->log(sprintf('Ignored pending status for order #%d, which holds an authorization (source: %s)', $order->get_id(), $source));
+
+                    return 'authorized';
+                }
+
                 $order->update_status('pending', sprintf(
                     /* translators: %s: notification context */
                     __('Payment pending via GetPayIn (%s).', 'paylink-woocommerce'),
@@ -2156,7 +3158,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 return 'pending';
 
             case 'authorized':
+                if (!$order->is_paid() && $this->authorization_is_stale($order, (string) $invoice_id)) {
+                    return 'late';
+                }
+
                 if (!$order->is_paid()) {
+                    $order->update_meta_data(self::META_AUTHORIZED, (string) $invoice_id);
                     $order->update_status('on-hold', sprintf(
                         /* translators: %s: notification context */
                         __('Payment authorized via GetPayIn — awaiting capture (%s).', 'paylink-woocommerce'),
@@ -2174,12 +3181,15 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                     do_action('paylink_payment_authorized', $order, $invoice_id, $source);
                 } else {
                     $this->log(sprintf('Ignored authorized status for already paid order #%d (source: %s)', $order->get_id(), $source));
+                    $this->note_second_payment($order, (string) $invoice_id);
                 }
                 return 'authorized';
 
             case 'voided':
             case 'reversed':
                 if (!$order->is_paid()) {
+                    $order->delete_meta_data(self::META_AUTHORIZED);
+                    $this->add_meta_value($order, self::META_RELEASED, (string) $invoice_id);
                     $order->update_status('cancelled', sprintf(
                         /* translators: %s: notification context */
                         __('Authorization voided/reversed via GetPayIn (%s).', 'paylink-woocommerce'),
@@ -2213,7 +3223,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * Normalise scalar fields so signature and request payload stay in sync.
+     * Normalize scalar fields so signature and request payload stay in sync.
      *
      * @param mixed $value Raw value.
      * @return string
@@ -2228,14 +3238,14 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         }
 
         if (is_scalar($value)) {
-            return trim((string) $value);
+            return Paylink_Signature::trim((string) $value);
         }
 
         return '';
     }
 
     /**
-     * Normalise monetary value for signature generation.
+     * Normalize monetary value for signature generation.
      *
      * @param mixed  $amount   Order amount.
      * @param string $currency Currency code.
@@ -2311,29 +3321,156 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * Normalise raw payload data from GetPayIn into a consistent structure.
+     * Check a callback's signature and, only when it verifies, read the result from it.
      *
-     * @param array $data Raw payload.
+     * Fails closed: without a Hash Token, without a signature, or with one that does not
+     * verify, nothing is returned and the caller must not touch an order. A `signature_v2`
+     * on the callback must verify; `signature` (version 1) is checked only when there is none. A
+     * callback verified by version 1 alone is trusted for its four core fields only.
+     *
+     * @param array  $params  Decoded callback payload (browser return or webhook).
+     * @param string $context Paylink_Signature::CONTEXT_REDIRECT or CONTEXT_WEBHOOK.
+     * @return array|null Normalized invoice_id/status view, or null when it does not verify.
+     */
+    private function verified_callback(array $params, $context) {
+        if (!Paylink_Signature::verify_callback($context, $params, (string) $this->hash_token)) {
+            return null;
+        }
+
+        if (!array_key_exists('signature_v2', $params)) {
+            $params = array_intersect_key($params, array_flip(array_merge(Paylink_Signature::CORE_FIELDS, array('signature'))));
+        }
+
+        $normalized          = $this->normalize_gateway_payload($params);
+        $normalized['event'] = $this->verified_event($params);
+
+        return $normalized;
+    }
+
+    /**
+     * The event name of a webhook, only when `signature_v2` verified it. Version 1 leaves the
+     * event out of what it signs, so under version 1 alone it is not believed.
+     *
+     * @param array $params Verified callback payload.
+     * @return string
+     */
+    private function verified_event(array $params) {
+        if (!array_key_exists('signature_v2', $params) || !isset($params['event']) || !is_string($params['event'])) {
+            return '';
+        }
+
+        return trim($params['event']);
+    }
+
+    /**
+     * The order status a webhook event stands for when the `invoice_status` alone does not say.
+     * The installment events (plan activated, charged, payment failed, suspended, completed)
+     * say where an installment plan stands: the invoice is PARTIALLY_PAID until the plan is
+     * paid in full. `installment.plan_completed` pays the order only when its `invoice_status`
+     * is PAID; with any other status it is handled by that status like any other webhook.
+     * `invoice.authorized` and `invoice.authorization_reversed` both carry `invoice_status` UNPAID, because the invoice is not paid; the event
+     * says what happened. The event is read only when it was verified.
+     *
+     * @param string $event  Verified event name, or ''.
+     * @param string $status The `invoice_status` of the webhook.
+     * @return string
+     */
+    private function status_for_event($event, $status) {
+        $installment = array(
+            'installment.plan_activated'  => 'PARTIALLY_PAID',
+            'installment.charged'         => 'PARTIALLY_PAID',
+            'installment.payment_failed'  => 'installment_failed',
+            'installment.plan_suspended'  => 'installment_suspended',
+        );
+
+        if ($event === 'installment.plan_completed' && strtoupper(trim($status)) === 'PAID') {
+            return 'PAID';
+        }
+
+        if (isset($installment[$event])) {
+            return $installment[$event];
+        }
+
+        if (strtoupper($status) !== 'UNPAID') {
+            return $status;
+        }
+
+        if ($event === 'invoice.authorized') {
+            return 'AUTHORIZED';
+        }
+
+        if ($event === 'invoice.authorization_reversed') {
+            return 'REVERSED';
+        }
+
+        return $status;
+    }
+
+    /**
+     * Whether an `authorized` notification must be ignored: its invoice was released or reversed
+     * (the notification is a late or repeated one), or the order is cancelled. Acting on it would
+     * put the order back on hold. For a cancelled order whose invoice was never released, a note
+     * tells the merchant that the funds may still be held.
+     *
+     * @param WC_Order $order      Order instance.
+     * @param string   $invoice_id The invoice that reports the authorization.
+     * @return bool
+     */
+    private function authorization_is_stale($order, $invoice_id) {
+        $released = in_array($invoice_id, $this->meta_values($order, self::META_RELEASED), true);
+
+        if (!$released && !$order->has_status('cancelled')) {
+            return false;
+        }
+
+        $this->log(sprintf('Ignored authorized status for invoice %s: order #%d is cancelled or the invoice was released.', $invoice_id, $order->get_id()), 'warning');
+
+        if (!$released) {
+            $order->add_order_note(sprintf(
+                /* translators: %s: GetPayIn invoice ID */
+                __('GetPayIn reports an authorization (invoice %s) on a cancelled order. The funds may still be held: release them in GetPayIn if needed.', 'paylink-woocommerce'),
+                $invoice_id
+            ));
+        }
+
+        return true;
+    }
+
+    /**
+     * Whether an order is on hold because its payment was authorized and not yet captured. A
+     * later notification that the invoice is unpaid or pending must not drop it to pending.
+     *
+     * @param WC_Order $order Order instance.
+     * @return bool
+     */
+    private function holds_authorization($order) {
+        return $order->has_status('on-hold') && (string) $order->get_meta(self::META_AUTHORIZED) !== '';
+    }
+
+    /**
+     * Read the fields of a callback the signature covers: `invoice_id`, `invoice_status`,
+     * `message`, `success` and, when present, `external_reference`. Two unsigned fields of a
+     * refund webhook (`refund_amount` and `event_triggered_at`) are passed along too, and are
+     * used only for a webhook whose event was verified by `signature_v2`. Any other name that carries a similar value (an alias for the
+     * invoice or the status) is not covered by the signature, so it is never read: the order is
+     * found and its status set from the signed fields only.
+     *
+     * Call this only on a payload that passed {@see verified_callback()}.
+     *
+     * @param array $data Verified payload.
      * @return array
      */
     private function normalize_gateway_payload(array $data) {
-        $invoice_id = $this->get_array_value($data, array('invoiceId', 'invoice_id', 'invoice'));
-        $status     = $this->get_array_value($data, array('status', 'invoice_status', 'payment_status'));
-
-        if (!$status && array_key_exists('success', $data)) {
-            $status = $this->bool_from_value($data['success']) ? 'success' : 'failed';
-        }
-
-        $signature = $this->get_array_value($data, array('signature', 'signatureValue', 'sign'));
-        $message   = $this->get_array_value($data, array('message', 'status_message', 'message_text'));
-
         return array(
-            'invoice_id' => $invoice_id,
-            'status'     => $status,
-            'signature'  => $signature,
-            'message'    => $message,
-            'success'    => array_key_exists('success', $data) ? $this->bool_from_value($data['success']) : null,
-            'raw'        => $data,
+            'invoice_id'         => $this->get_array_value($data, array('invoice_id')),
+            'status'             => $this->get_array_value($data, array('invoice_status')),
+            'signature'          => $this->get_array_value($data, array('signature')),
+            'message'            => $this->get_array_value($data, array('message')),
+            'external_reference' => $this->get_array_value($data, array('external_reference')),
+            'refund_amount'      => $this->get_array_value($data, array('refund_amount')),
+            'event_triggered_at' => $this->get_array_value($data, array('event_triggered_at')),
+            'success'            => array_key_exists('success', $data) ? $this->bool_from_value($data['success']) : null,
+            'raw'                => $data,
         );
     }
 
@@ -2486,7 +3623,20 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
 
     /**
-     * Return a still-usable GetPayIn checkout URL for the given order, or empty string.
+     * The order total and currency as one string, in the amount format sent to GetPayIn. Kept
+     * with a checkout link so the link is reused only while the order still costs the same.
+     *
+     * @param WC_Order $order Order instance.
+     * @return string
+     */
+    private function order_total_signature($order) {
+        return $this->normalize_amount($order->get_total(), $order->get_currency()) . ' ' . $this->normalize_field($order->get_currency());
+    }
+
+    /**
+     * Return a still-usable GetPayIn checkout URL for the given order, or empty string. The link
+     * is reused only when it is unexpired, the order is unpaid and open, and the order total and
+     * currency are still those the link was issued for (a resumed cart can change them).
      *
      * @param WC_Order $order Order instance.
      * @return string
@@ -2512,6 +3662,10 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         }
 
         if ($this->is_checkout_expired((string) $order->get_meta(self::META_CHECKOUT_EXPIRES))) {
+            return '';
+        }
+
+        if ((string) $order->get_meta(self::META_CHECKOUT_TOTAL) !== $this->order_total_signature($order)) {
             return '';
         }
 
@@ -2710,7 +3864,9 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * JSON-encode a payload for log output, redacting sensitive keys.
+     * JSON-encode a payload for log output, redacting sensitive keys: the signatures and tokens,
+     * and the values a return link or webhook carries outside its signature (`card_token`,
+     * `auth_code`, `state`), which the log must not hold in the clear.
      *
      * @param array $payload Payload data.
      * @return string
@@ -2720,7 +3876,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             return '';
         }
 
-        $sensitive = array('signature', 'signatureValue', 'sign', 'token', 'hash_token', 'public_token', 'authorization');
+        $sensitive = array('signature', 'signature_v2', 'signaturevalue', 'sign', 'token', 'hash_token', 'public_token', 'authorization', 'card_token', 'auth_code', 'state', 'return_state');
         $copy      = array();
 
         foreach ($payload as $key => $value) {
