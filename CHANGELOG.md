@@ -191,7 +191,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
-- **Embedded checkout (iframe)** — a new setting loads the hosted GetPayIn checkout inside an iframe on the order-pay page instead of redirecting away from the store. One-off payments only; the flag (`iframe=1`) is sent in the init request body so the server bakes it into the signed checkout URL. On completion the checkout posts a signed `paylink_payment` message that moves the shopper to the order-received (success) or pay (retry) page. Subscriptions always redirect, and the integration Origin must exactly match the store URL.
+- **Embedded checkout (iframe)** — a new setting loads the hosted GetPayIn checkout inside an iframe on the order-pay page instead of redirecting away from the store. One-off payments only; the flag (`iframe=1`) is sent in the init request body so the checkout URL comes back set up for the iframe. On completion the checkout posts a signed `paylink_payment` message that moves the shopper to the order-received (success) or pay (retry) page. Subscriptions always redirect, and the integration Origin must exactly match the store URL.
 
 ## [1.1.0]
 
@@ -207,7 +207,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- **Callback signature verification** now matches the server contract exactly — the ordered field subset, with the signature read from the payload body rather than a (non-existent) header. Previously, valid webhooks and returns could be rejected.
+- **Callback signature verification** now matches GetPayIn's documented signature exactly — the ordered field subset, with the signature read from the payload body rather than a (non-existent) header. Previously, valid webhooks and returns could be rejected.
 
 ### Changed
 

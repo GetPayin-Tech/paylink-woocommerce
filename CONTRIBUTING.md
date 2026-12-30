@@ -22,11 +22,9 @@ The plugin targets **PHP 7.2**. Do not use syntax or functions newer than that
 
 ## The one thing to get right: signature parity
 
-The plugin's core job is reproducing a byte-exact, order-sensitive HMAC that the
-server rebuilds independently. The server signs
-`base64(hmac_sha256(implode('', Arr::except($request->validated(), [...]))))`, and
-Laravel's `validated()` returns fields in **`rules()` order**, skipping absent
-ones.
+The plugin's core job is reproducing a byte-exact, order-sensitive HMAC that
+GetPayIn checks on every request. A request is signed from its fields in the order
+the GetPayIn API reference lists them, skipping fields that are absent.
 
 That means **the order of keys in `build_checkout_fields()` (and
 `build_recurring_fields()` in the subscriptions bridge) must match the field order
@@ -51,22 +49,10 @@ When you touch a request:
 
 The canonical orders are documented at the top of `class-getpayin-api.php`.
 
-## Webhooks sign by opt-out — the mirror-image trap
+## Webhook signatures
 
-Requests sign by opt-**in**: the `$signed` array lists exactly what gets signed.
-Webhooks are the opposite. `PaymentIntegrationWebhookJob` copies the whole payload
-and `unset()`s a fixed exclusion list before hashing:
-
-```php
-$signatureData = $data;
-unset($signatureData['event'], …['event_triggered_at'], …['timezone'], …['auth_code'], …['refund_amount'], …['refund_currency']);
-$data['signature'] = $integration->buildSignatureString($signatureData);
-```
-
-So **whether a new webhook field is signed depends on where in that job it is
-added** — before the `unset()` it is signed; after `buildSignatureString()` it is
-not. `auth_code` is the existing example of the second case: sent in the payload,
-deliberately unsigned.
+A webhook carries some fields that are signed and some that are not (`auth_code` is
+one that is not).
 
 `Paylink_Signature::callback_fields()` rebuilds what a callback signs from an explicit
 list of names rather than iterating the whole payload, so a stray or unsigned field
@@ -108,6 +94,4 @@ is not echoed straight back to the mandate API.
    - the `Version:` header in `getpayin-woocommerce.php`, and
    - the `PAYLINK_VERSION` constant.
 2. Update `CHANGELOG.md`.
-3. If the update server is in play, publish the matching manifest (see
-   `docs/HUB-LARAVEL-SPEC.md`).
-4. Tag the release `v<version>`.
+3. Tag the release `v<version>`.

@@ -90,7 +90,7 @@ class Paylink_Api {
     private $public_token;
 
     /**
-     * Hash token — the HMAC secret shared with the server.
+     * Hash token — the HMAC secret shared with GetPayIn.
      *
      * @var string
      */
@@ -119,7 +119,7 @@ class Paylink_Api {
     /**
      * Sign an ordered list of already-stringified field values (version 1).
      *
-     * @param array $ordered_values Signed values in server-validation order.
+     * @param array $ordered_values Signed values in the documented field order.
      * @return string Base64 HMAC-SHA256 signature.
      */
     public function sign(array $ordered_values) {
@@ -129,7 +129,7 @@ class Paylink_Api {
     /**
      * Create a one-off checkout invoice (`/init`).
      *
-     * @param array       $signed          Ordered map of SIGNED fields (server order).
+     * @param array       $signed          Ordered map of SIGNED fields (documented order).
      * @param array       $unsigned        Map of unsigned passthrough fields (payment_mode, installments_*).
      * @param string|null $idempotency_key Optional Idempotency-Key header value.
      * @return array {
@@ -147,7 +147,7 @@ class Paylink_Api {
     /**
      * Create a recurring mandate + setup checkout (`/recurring/init`).
      *
-     * @param array       $signed          Ordered map of SIGNED fields (server order).
+     * @param array       $signed          Ordered map of SIGNED fields (documented order).
      * @param string|null $idempotency_key Optional Idempotency-Key header value.
      * @return array Same shape as create_checkout(), plus `mandate_id` when ok.
      */

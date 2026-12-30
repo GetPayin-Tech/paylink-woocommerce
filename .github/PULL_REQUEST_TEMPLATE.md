@@ -25,9 +25,9 @@ on what changes and why. Delete any section that does not apply.
 
 <!--
 Only if this PR touches a signed request field, the webhook verification list,
-or the field order. The plugin must reproduce the server's byte-exact HMAC.
+or the field order. The plugin must reproduce GetPayIn's byte-exact HMAC.
 -->
 
 - [ ] Not applicable — this PR does not touch signed fields
-- [ ] The `$signed` field order matches the endpoint's FormRequest `rules()` order
-- [ ] Webhook verification (`verify_signed_payload`) mirrors the server's signed/unsigned decision
+- [ ] The `$signed` field order matches the endpoint's field order in the API reference
+- [ ] Webhook verification (`verify_signed_payload`) mirrors which webhook fields GetPayIn signs

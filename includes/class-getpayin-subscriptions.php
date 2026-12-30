@@ -45,7 +45,7 @@ class Paylink_Subscriptions {
 
     /**
      * True while applying a webhook-driven status change, so the WC→GetPayIn
-     * lifecycle sync does not echo the change straight back to the server.
+     * lifecycle sync does not echo the change straight back to GetPayIn.
      *
      * @var bool
      */
@@ -417,7 +417,7 @@ class Paylink_Subscriptions {
     }
 
     /**
-     * Build the signed recurring/init fields in the server's canonical order:
+     * Build the signed recurring/init fields in the documented field order:
      * first_name, last_name, email, order_title, order_amount, currency,
      * cadence_interval, cadence_count, [end_date], consent_text, external_reference,
      * [redirection_url], [webhook_url].

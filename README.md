@@ -9,8 +9,8 @@ Official WooCommerce payment gateway for **GetPayIn**. It sends shoppers to
 GetPayIn's hosted, PCI-compliant checkout (Apple Pay, Google Pay, Visa,
 Mastercard), then confirms the order from a signed webhook — so card data never
 touches your store. Built on the GetPayIn **v2** integration API, it computes the
-order-sensitive HMAC-SHA256 signatures for you and keeps them in lockstep with
-the server.
+order-sensitive HMAC-SHA256 signatures for you and keeps them in step with
+GetPayIn.
 
 - Hosted checkout redirect (`process_payment` → GetPayIn) with idempotent invoice creation
 - **Embedded checkout (iframe)** — optionally keep shoppers on your store, with the hosted checkout embedded on the order-pay page (one-off payments only)
@@ -82,7 +82,7 @@ With **Callback URLs** enabled the plugin sends these on each request:
 | Webhook (server-to-server) | `https://yourdomain.com/?wc-api=paylink_webhook` |
 | Customer return | `https://yourdomain.com/?wc-api=paylink_return` |
 
-The server accepts callback URLs only over **HTTPS** and on the integration's
+GetPayIn accepts callback URLs only over **HTTPS** and on the integration's
 registered domain, so make sure the integration's **Origin** matches your store.
 Prefer to manage them yourself? Turn the option off and register both URLs in the
 dashboard.
@@ -93,9 +93,8 @@ With **Embedded checkout** enabled, one-off payments no longer redirect away fro
 your store: after the order is placed the shopper lands on the WooCommerce
 order-pay page, which loads the hosted GetPayIn checkout inside an iframe.
 
-1. `process_payment` sends `iframe=1` in the init request body, so the server bakes
-   iframe mode into the (signed) checkout URL. The flag is never appended to the
-   returned URL — that would break the signature.
+1. `process_payment` sends `iframe=1` in the init request body, so GetPayIn returns a checkout
+   URL that is already set up for the iframe. The plugin does not change that URL.
 2. The customer is redirected to the order-pay page, which embeds the checkout.
 3. On completion the hosted checkout posts a `paylink_payment` message. It is not
    signed and is not proof of payment: it only moves the shopper to the right page,
@@ -267,13 +266,13 @@ method that supports them on your GetPayIn account.
 ## API reference
 
 The full HTTP API — endpoints, fields, signing, and test cards — is documented in
-the PayLink API reference:
+the GetPayIn API reference:
 <https://pay.getpayin.com/docs/payment_integration/index.html>
 
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) — in particular the note on signed-field
-ordering, which must stay in lockstep with the server.
+ordering, which must stay in step with GetPayIn's API reference.
 
 Security issues: see [SECURITY.md](SECURITY.md). Please do not open a public issue
 for a vulnerability.

@@ -554,8 +554,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     }
 
     /**
-     * Render the Hub panel — update + license status with one-click "check now"
-     * actions for both the manifest and license endpoints.
+     * Render the updates and subscription panel: update and license status with
+     * one-click "check now" actions.
      *
      * @param string $key  Field key.
      * @param array  $data Field config.
@@ -648,7 +648,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                     <div class="paylink-section-head">
                         <span class="dashicons dashicons-cloud" aria-hidden="true"></span>
                         <div>
-                            <h3><?php esc_html_e('GetPayIn Hub', 'paylink-woocommerce'); ?></h3>
+                            <h3><?php esc_html_e('Updates and subscription', 'paylink-woocommerce'); ?></h3>
                             <p><?php esc_html_e('Plugin updates and subscription status for your GetPayIn integration.', 'paylink-woocommerce'); ?></p>
                         </div>
                     </div>
@@ -1439,7 +1439,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
              * Filter the checkout fields before they are signed and sent to GetPayIn.
              *
              * Shape: array( 'signed' => array<string,string>, 'unsigned' => array<string,string> ).
-             * The `signed` map MUST stay in the server's canonical field order — reordering
+             * The `signed` map MUST stay in the documented field order — reordering
              * it will invalidate the HMAC signature.
              *
              * @param array    $fields  Signed + unsigned field maps.
@@ -1671,7 +1671,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     /**
      * Build the signed + unsigned checkout fields for the GetPayIn v2 init call.
      *
-     * The `signed` map is ordered to match the server's signature contract exactly:
+     * The `signed` map is ordered to match GetPayIn's signature contract exactly:
      * first_name, last_name, email, order_title, order_amount, address, city,
      * country, currency, [redirection_url], [webhook_url]. Unsigned fields
      * (external_reference, return_state, payment_mode, installments) travel in the body
@@ -1737,7 +1737,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             $unsigned['installments']         = (string) $this->installments;
         }
 
-        // Embedded (iframe) checkout is one-off only: the server signs the flag on the
+        // Embedded (iframe) checkout is one-off only: the flag is signed on the
         // one-off /init path but not on the recurring path, so subscriptions always
         // redirect. Guard defensively even though subscriptions early-return before we
         // ever reach checkout creation, so a mixed cart can never be baked as iframe.
@@ -1765,7 +1765,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     /**
      * This site's return + webhook URLs, sent per-request so the merchant does not
      * have to register them in the dashboard. Returns null when disabled or when the
-     * site is not served over HTTPS (the server rejects non-HTTPS callback URLs).
+     * site is not served over HTTPS (GetPayIn rejects non-HTTPS callback URLs).
      *
      * @return array{redirection_url: string, webhook_url: string}|null
      */
