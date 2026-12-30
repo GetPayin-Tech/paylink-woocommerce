@@ -822,11 +822,6 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         $field_live_pub  = $this->get_field_key('live_public_token');
         $field_live_hash = $this->get_field_key('live_hash_token');
 
-        $test_pub  = (string) $this->get_option('public_token');
-        $test_hash = (string) $this->get_option('hash_token');
-        $live_pub  = (string) $this->get_option('live_public_token');
-        $live_hash = (string) $this->get_option('live_hash_token');
-
         $test_filled = ($test_pub !== '' && $test_hash !== '');
         $live_filled = ($live_pub !== '' && $live_hash !== '');
 
@@ -2682,11 +2677,6 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             exit;
         }
 
-        $test_pub  = (string) $this->get_option('public_token');
-        $test_hash = (string) $this->get_option('hash_token');
-        $live_pub  = (string) $this->get_option('live_public_token');
-        $live_hash = (string) $this->get_option('live_hash_token');
-
         $data = array(
             'ok'              => true,
             'plugin_version'  => PAYLINK_VERSION,
@@ -2700,12 +2690,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             'currency_supported' => function_exists('get_woocommerce_currency')
                 ? $this->is_currency_supported(get_woocommerce_currency())
                 : null,
-            'tokens' => array(
-                'test_public' => $test_pub  !== '' ? $this->redact($test_pub)  : null,
-                'test_hash'   => $test_hash !== '' ? $this->redact($test_hash) : null,
-                'live_public' => $live_pub  !== '' ? $this->redact($live_pub)  : null,
-                'live_hash'   => $live_hash !== '' ? $this->redact($live_hash) : null,
-            ),
+            'tokens' => $this->health_tokens(),
             'license' => class_exists('Paylink_License') ? array(
                 'state'        => Paylink_License::get_state(),
                 'last_checked' => Paylink_License::get_last_checked(),
@@ -2727,6 +2712,24 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
         echo wp_json_encode($data);
         exit;
+    }
+
+    /**
+     * The token section of the health report. A Public Token shows its first and last four
+     * characters; a Hash Token is reported only as set (true) or not set (false).
+     *
+     * @return array
+     */
+    private function health_tokens() {
+        $test_pub = (string) $this->get_option('public_token');
+        $live_pub = (string) $this->get_option('live_public_token');
+
+        return array(
+            'test_public' => $test_pub !== '' ? $this->redact($test_pub) : null,
+            'test_hash'   => (string) $this->get_option('hash_token') !== '',
+            'live_public' => $live_pub !== '' ? $this->redact($live_pub) : null,
+            'live_hash'   => (string) $this->get_option('live_hash_token') !== '',
+        );
     }
 
     /**
@@ -3928,7 +3931,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     /**
      * JSON-encode a payload for log output, redacting sensitive keys: the signatures and tokens,
      * and the values a return link or webhook carries outside its signature (`card_token`,
-     * `auth_code`, `state`), which the log must not hold in the clear.
+     * `auth_code`, `state`, and the card digits and expiry), which the log must not hold in the clear.
      *
      * @param array $payload Payload data.
      * @return string
@@ -3938,7 +3941,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             return '';
         }
 
-        $sensitive = array('signature', 'signature_v2', 'signaturevalue', 'sign', 'token', 'hash_token', 'public_token', 'authorization', 'card_token', 'auth_code', 'state', 'return_state');
+        $sensitive = array('signature', 'signature_v2', 'signaturevalue', 'sign', 'token', 'hash_token', 'public_token', 'authorization', 'card_token', 'auth_code', 'state', 'return_state', 'card_last4', 'card_exp_month', 'card_exp_year');
         $copy      = array();
 
         foreach ($payload as $key => $value) {

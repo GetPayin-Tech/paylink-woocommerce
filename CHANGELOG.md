@@ -82,6 +82,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **The health report shows only whether each Hash Token is set.** The `test_hash` and
+  `live_hash` entries are now `true` or `false`, with no characters of the token.
+- **Debug logs hide personal and card details.** With Debug Log on, requests mask a
+  customer's name, email, phone, address and city the same way answers do, and the card
+  last four digits and expiry month and year are masked in webhook and answer logs.
 - **A subscription checkout needs one subscription and a matching total.** The checkout
   is refused, with a plain message and nothing sent, unless the order holds exactly one
   subscription and the order total equals that subscription's total in the same currency.
