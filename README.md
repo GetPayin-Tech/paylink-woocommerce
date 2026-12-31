@@ -274,9 +274,9 @@ method that supports them on your GetPayIn account.
 
 ## API reference
 
-The full HTTP API — endpoints, fields, signing, and test cards — is documented in
-the GetPayIn API reference:
-<https://pay.getpayin.com/docs/payment_integration/index.html>
+The full HTTP API (endpoints, fields, signing and test cards) is documented in the
+GetPayIn integration docs:
+<https://pay.getpayin.com/docs/integration>
 
 ## Contributing
 

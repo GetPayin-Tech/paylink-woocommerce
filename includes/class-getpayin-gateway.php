@@ -767,7 +767,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 <div class="paylink-footer">
                     <div class="paylink-footer-item">
                         <span class="dashicons dashicons-book" aria-hidden="true"></span>
-                        <a href="https://pay.getpayin.com/docs/payment_integration/index.html" target="_blank" rel="noopener noreferrer">
+                        <a href="https://pay.getpayin.com/docs/integration" target="_blank" rel="noopener noreferrer">
                             <?php esc_html_e('API documentation', 'paylink-woocommerce'); ?>
                         </a>
                     </div>
