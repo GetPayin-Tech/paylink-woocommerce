@@ -136,4 +136,57 @@ class LogRedactionTest extends GatewayTestCase {
         $this->assertStringContainsString('state=SECR', $logged);
         $this->assertStringContainsString('order=5', $logged);
     }
+
+    /**
+     * A request is logged with the customer's name, email, phone and address masked.
+     */
+    public function test_a_request_hides_personal_data_in_the_log() {
+        $GLOBALS['paylink_test']['http_next'][] = array('code' => 200, 'body' => json_encode(array('success' => true, 'data' => array('checkout_url' => 'https://x.example.test', 'invoice_id' => 2))));
+
+        $signed = array(
+            'first_name' => 'Ada', 'last_name' => 'Lovelace', 'email' => 'ada@example.test', 'phone' => '+201000000000',
+            'address' => '1 Main St', 'city' => 'Cairo', 'order_amount' => '10.00', 'currency' => 'EGP',
+        );
+
+        $logged = $this->logged(static function ($api) use ($signed) {
+            $api->create_checkout($signed, array(), 'k1');
+        });
+
+        foreach (array('Ada', 'Lovelace', 'ada@example.test', '+201000000000', '1 Main St', 'Cairo') as $personal) {
+            $this->assertStringNotContainsString($personal, $logged);
+        }
+        $this->assertStringContainsString('10.00', $logged);
+    }
+
+    /**
+     * The card digits and expiry in an answer are masked in the log.
+     */
+    public function test_card_details_in_an_answer_are_masked_in_the_log() {
+        $data = array('invoice_id' => 77, 'card_last4' => '4242', 'card_exp_month' => 12, 'card_exp_year' => 2031);
+
+        $GLOBALS['paylink_test']['http_next'][] = array('code' => 200, 'body' => json_encode(array('success' => true, 'data' => $data)));
+
+        $logged = $this->logged(static function ($api) {
+            $api->check_status('77');
+        });
+
+        foreach (array('4242', '"card_exp_month":12', '2031') as $card) {
+            $this->assertStringNotContainsString($card, $logged);
+        }
+        $this->assertStringContainsString('77', $logged);
+    }
+
+    /**
+     * The card digits and expiry in a webhook are masked in the log line.
+     */
+    public function test_card_details_in_a_webhook_are_masked_in_the_log_line() {
+        $payload = array('invoice_id' => '501', 'card_last4' => '4242', 'card_exp_month' => '12', 'card_exp_year' => '2031');
+
+        $logged = $this->call($this->gateway(), 'redact_payload_for_log', array($payload));
+
+        foreach (array('4242', '"12"', '2031') as $card) {
+            $this->assertStringNotContainsString($card, $logged);
+        }
+        $this->assertStringContainsString('501', $logged);
+    }
 }

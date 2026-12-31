@@ -111,7 +111,13 @@ class Paylink_Subscriptions {
         $this->gateway = $gateway;
 
         $subscriptions = wcs_get_subscriptions_for_order($order, array('order_type' => array('parent')));
-        $subscription  = !empty($subscriptions) ? reset($subscriptions) : null;
+
+        if (count($subscriptions) > 1) {
+            $gateway->log('Subscription checkout refused: the order holds more than one subscription.', 'error');
+            return $this->failure(__('This order cannot be paid with GetPayIn. A subscription must be bought on its own, one at a time.', 'paylink-woocommerce'));
+        }
+
+        $subscription = !empty($subscriptions) ? reset($subscriptions) : null;
 
         if (!$subscription instanceof WC_Subscription) {
             $gateway->log('Subscription order without a linked subscription; aborting.', 'error');
@@ -124,6 +130,11 @@ class Paylink_Subscriptions {
                 __('GetPayIn does not support recurring payments in %s.', 'paylink-woocommerce'),
                 $subscription->get_currency()
             ));
+        }
+
+        if (!$this->order_total_is_subscription_total($order, $subscription)) {
+            $gateway->log('Subscription checkout refused: the order total is not the subscription total.', 'error');
+            return $this->failure(__('This order cannot be paid with GetPayIn. A subscription must be bought on its own, without other items, fees or shipping.', 'paylink-woocommerce'));
         }
 
         $fields = $this->build_recurring_fields($order, $subscription);
@@ -168,8 +179,7 @@ class Paylink_Subscriptions {
 
     /**
      * Handle a verified `subscription.*` webhook. The event is read from the normalized view,
-     * where it is set only when `signature_v2` verified it: a webhook that only the old
-     * `signature` vouches for names no event, so nothing is done for it here. A message that carries a mandate id but names
+     * where it is set only when `signature_v2` verified it. A message that carries a mandate id but names
      * no subscription (an installment plan opened at checkout, with its `installment.*` and
      * `invoice.*` events) is left to the order flow, which finds the order by its invoice.
      *
@@ -323,6 +333,14 @@ class Paylink_Subscriptions {
     private function activate_subscription($subscription, $invoice_id) {
         $parent = $subscription->get_parent();
 
+        if ($parent instanceof WC_Order && !$parent->is_paid() && (string) $parent->get_meta(WC_Gateway_Paylink::META_INVOICE_ID) !== (string) $invoice_id) {
+            $this->gateway()->hold_unmatched_payment($parent, (string) $invoice_id);
+            $parent->add_meta_data(WC_Gateway_Paylink::META_HELD_INVOICE, (string) $invoice_id, false);
+            $parent->save();
+
+            return;
+        }
+
         if ($parent instanceof WC_Order && !$parent->is_paid()) {
             $parent->update_meta_data(WC_Gateway_Paylink::META_INVOICE_ID, $invoice_id);
             $parent->save();
@@ -335,6 +353,31 @@ class Paylink_Subscriptions {
     }
 
     /**
+     * Whether an invoice is the first charge of the subscription: the setup invoice stored on the
+     * parent order, or an invoice the parent order was put on hold for. The first charge is
+     * recorded on the parent order, not as a renewal.
+     *
+     * @param WC_Subscription $subscription Subscription.
+     * @param string          $invoice_id   Invoice id.
+     * @return bool
+     */
+    private function is_first_charge($subscription, $invoice_id) {
+        $parent = $subscription->get_parent();
+
+        if (!$parent instanceof WC_Order || (string) $invoice_id === '') {
+            return false;
+        }
+
+        $known = array((string) $parent->get_meta(WC_Gateway_Paylink::META_INVOICE_ID));
+
+        foreach ((array) $parent->get_meta(WC_Gateway_Paylink::META_HELD_INVOICE, false) as $meta) {
+            $known[] = is_object($meta) && isset($meta->value) ? (string) $meta->value : (string) $meta;
+        }
+
+        return in_array((string) $invoice_id, $known, true);
+    }
+
+    /**
      * Record a successful recurring charge as a completed renewal order, reusing any
      * pending renewal the scheduler pre-created and deduping on the GetPayIn invoice.
      *
@@ -342,6 +385,11 @@ class Paylink_Subscriptions {
      * @param string          $invoice_id   Renewal invoice id (new each cycle).
      */
     private function record_renewal($subscription, $invoice_id) {
+        if ($this->is_first_charge($subscription, $invoice_id)) {
+            $this->gateway()->log(sprintf('Invoice %s is the first charge of subscription #%d, so no renewal order is created.', $invoice_id, $subscription->get_id()));
+            return;
+        }
+
         if ($this->renewal_recorded($subscription, $invoice_id)) {
             $this->gateway()->log(sprintf('Renewal invoice %s already recorded for subscription #%d.', $invoice_id, $subscription->get_id()));
             return;
@@ -414,6 +462,20 @@ class Paylink_Subscriptions {
         }
 
         return null;
+    }
+
+    /**
+     * Whether the order total and currency are the subscription's total and currency.
+     *
+     * @param WC_Order        $order        Order.
+     * @param WC_Subscription $subscription Subscription.
+     * @return bool
+     */
+    private function order_total_is_subscription_total($order, $subscription) {
+        $currency = strtoupper((string) $subscription->get_currency());
+
+        return strtoupper((string) $order->get_currency()) === $currency
+            && $this->format_amount($order->get_total(), $currency) === $this->format_amount($subscription->get_total(), $currency);
     }
 
     /**

@@ -65,6 +65,14 @@ class WC_Payment_Gateway {
     }
 
     /**
+     * @param string $key Option name.
+     * @return string
+     */
+    public function get_field_key($key) {
+        return 'woocommerce_' . $this->id . '_' . $key;
+    }
+
+    /**
      * @param string $feature Feature name.
      * @return bool
      */

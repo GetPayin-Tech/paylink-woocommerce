@@ -191,6 +191,10 @@ class WC_Order {
         return $this->refunds;
     }
 
+    public function set_payment_method($method) {
+        $this->method = $method;
+    }
+
     public function get_payment_method() {
         return $this->method;
     }

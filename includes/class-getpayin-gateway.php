@@ -21,6 +21,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const META_CHECKOUT_URL     = '_paylink_checkout_url';
     const META_CHECKOUT_EXPIRES = '_paylink_checkout_expires_at';
     const META_CHECKOUT_TOTAL   = '_paylink_checkout_total';
+    const META_HELD_INVOICE     = '_paylink_held_invoice_id';
     const META_MANDATE_ID       = '_paylink_mandate_id';
     const META_MANDATE_STATUS   = '_paylink_mandate_status';
     const META_EXTERNAL_REF     = '_paylink_external_reference';
@@ -766,7 +767,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 <div class="paylink-footer">
                     <div class="paylink-footer-item">
                         <span class="dashicons dashicons-book" aria-hidden="true"></span>
-                        <a href="https://pay.getpayin.com/docs/payment_integration/index.html" target="_blank" rel="noopener noreferrer">
+                        <a href="https://pay.getpayin.com/docs/integration" target="_blank" rel="noopener noreferrer">
                             <?php esc_html_e('API documentation', 'paylink-woocommerce'); ?>
                         </a>
                     </div>
@@ -1969,7 +1970,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         if ($previous !== '' && $previous !== $invoice_id) {
             $order->add_order_note(sprintf(
                 /* translators: 1: new GetPayIn invoice ID, 2: earlier GetPayIn invoice ID */
-                __('GetPayIn invoice %1$s replaces invoice %2$s, as the order details changed. A payment on either one is matched to this order.', 'paylink-woocommerce'),
+                __('GetPayIn invoice %1$s replaces invoice %2$s, as the order details changed. Only a payment on the new invoice completes the order.', 'paylink-woocommerce'),
                 $invoice_id,
                 $previous
             ));
@@ -2514,8 +2515,8 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     /**
      * Handle webhook from GetPayIn. A `card_token.` event whose `signature_v2` verifies is answered
      * 200 and ignored: this version of the plugin does not keep cards, so there is nothing to do
-     * and nothing to retry. A body that only the old `signature` vouches for carries no trusted
-     * event, so it is handled by its four core fields.
+     * and nothing to retry. A webhook is accepted only when its `signature_v2` verifies; a body
+     * without one is answered 401 and changes nothing.
      */
     public function handle_webhook() {
         if (!isset($_SERVER['REQUEST_METHOD']) || strtoupper($_SERVER['REQUEST_METHOD']) !== 'POST') {
@@ -2541,7 +2542,9 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
         $this->log('Webhook received raw payload: ' . $this->redact_payload_for_log($payload));
 
-        $normalized = $this->verified_callback($payload, Paylink_Signature::CONTEXT_WEBHOOK);
+        $normalized = array_key_exists('signature_v2', $payload)
+            ? $this->verified_callback($payload, Paylink_Signature::CONTEXT_WEBHOOK)
+            : null;
 
         if ($normalized === null) {
             $this->log('Invalid webhook signature — request rejected', 'error');
@@ -2569,8 +2572,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         if (isset($verified['mandate_id']) && (string) $verified['mandate_id'] !== '') {
             /**
              * @param bool  $handled    Whether the subscriptions layer handled the event.
-             * @param array $payload    Verified webhook payload. A webhook that only the old
-             *                          `signature` vouches for carries its core fields alone.
+             * @param array $payload    Verified webhook payload.
              * @param array $normalized Normalized invoice_id/status view.
              * @param self  $gateway    Gateway instance.
              */
@@ -2681,11 +2683,6 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             exit;
         }
 
-        $test_pub  = (string) $this->get_option('public_token');
-        $test_hash = (string) $this->get_option('hash_token');
-        $live_pub  = (string) $this->get_option('live_public_token');
-        $live_hash = (string) $this->get_option('live_hash_token');
-
         $data = array(
             'ok'              => true,
             'plugin_version'  => PAYLINK_VERSION,
@@ -2699,12 +2696,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             'currency_supported' => function_exists('get_woocommerce_currency')
                 ? $this->is_currency_supported(get_woocommerce_currency())
                 : null,
-            'tokens' => array(
-                'test_public' => $test_pub  !== '' ? $this->redact($test_pub)  : null,
-                'test_hash'   => $test_hash !== '' ? $this->redact($test_hash) : null,
-                'live_public' => $live_pub  !== '' ? $this->redact($live_pub)  : null,
-                'live_hash'   => $live_hash !== '' ? $this->redact($live_hash) : null,
-            ),
+            'tokens' => $this->health_tokens(),
             'license' => class_exists('Paylink_License') ? array(
                 'state'        => Paylink_License::get_state(),
                 'last_checked' => Paylink_License::get_last_checked(),
@@ -2726,6 +2718,24 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
         echo wp_json_encode($data);
         exit;
+    }
+
+    /**
+     * The token section of the health report. A Public Token shows its first and last four
+     * characters; a Hash Token is reported only as set (true) or not set (false).
+     *
+     * @return array
+     */
+    private function health_tokens() {
+        $test_pub = (string) $this->get_option('public_token');
+        $live_pub = (string) $this->get_option('live_public_token');
+
+        return array(
+            'test_public' => $test_pub !== '' ? $this->redact($test_pub) : null,
+            'test_hash'   => (string) $this->get_option('hash_token') !== '',
+            'live_public' => $live_pub !== '' ? $this->redact($live_pub) : null,
+            'live_hash'   => (string) $this->get_option('live_hash_token') !== '',
+        );
     }
 
     /**
@@ -2821,6 +2831,11 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             case 'failed':
                 wc_add_notice(__('Payment failed. Please try again or choose another payment method.', 'paylink-woocommerce'), 'error');
                 $this->redirect_after_return($order, false, true);
+                return;
+
+            case 'held':
+                wc_add_notice(__('Your payment was received. The store will confirm your order.', 'paylink-woocommerce'), 'notice');
+                $this->redirect_after_return($order, true);
                 return;
 
             case 'late':
@@ -3010,7 +3025,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * @param string   $status     Status string from GetPayIn.
      * @param string   $source     Notification source (webhook|redirect).
      * @param string   $invoice_id Invoice identifier from GetPayIn.
-     * @return string Normalized result (success|authorized|failed|late|pending|installment|retry|refunded|unknown). `late` is an authorization that came after the order was cancelled or its invoice released.
+     * @return string Normalized result (success|authorized|failed|late|pending|installment|retry|refunded|held|unknown). `held` is a payment that does not match the order, which is put on hold. `late` is an authorization that came after the order was cancelled or its invoice released.
      */
     private function update_order_status_from_gateway($order, $status, $source, $invoice_id = '') {
         if (!$order instanceof WC_Order) {
@@ -3026,6 +3041,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             case 'success':
             case 'paid':
             case 'processing':
+                if (!$order->is_paid() && !$this->payment_matches_order($order, (string) $invoice_id)) {
+                    $this->hold_unmatched_payment($order, (string) $invoice_id);
+
+                    return 'held';
+                }
+
                 if (!$order->is_paid()) {
                     $order->delete_meta_data(self::META_AUTHORIZED);
                     $order->update_meta_data(self::META_INVOICE_ID, (string) $invoice_id);
@@ -3059,7 +3080,6 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 if (!$order->is_paid()) {
                     $order->delete_meta_data(self::META_CHECKOUT_URL);
                     $order->delete_meta_data(self::META_CHECKOUT_EXPIRES);
-                    $order->delete_meta_data(self::META_CHECKOUT_TOTAL);
                     $order->update_status('failed', sprintf(
                         /* translators: %s: notification context */
                         __('Payment failed via GetPayIn (%s).', 'paylink-woocommerce'),
@@ -3092,6 +3112,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                     $this->log(sprintf('Ignored unpaid status for order #%d, which holds an authorization (source: %s)', $order->get_id(), $source));
 
                     return 'authorized';
+                }
+
+                if ($source === 'webhook' && !$order->has_status(array('pending', 'failed'))) {
+                    $this->log(sprintf('Ignored unpaid status for order #%d, which is %s (source: %s)', $order->get_id(), $order->get_status(), $source));
+
+                    return 'retry';
                 }
 
                 $order->update_status('pending', sprintf(
@@ -3149,6 +3175,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                     return 'authorized';
                 }
 
+                if ($source === 'webhook' && !$order->has_status(array('pending', 'failed'))) {
+                    $this->log(sprintf('Ignored pending status for order #%d, which is %s (source: %s)', $order->get_id(), $order->get_status(), $source));
+
+                    return 'pending';
+                }
+
                 $order->update_status('pending', sprintf(
                     /* translators: %s: notification context */
                     __('Payment pending via GetPayIn (%s).', 'paylink-woocommerce'),
@@ -3160,6 +3192,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             case 'authorized':
                 if (!$order->is_paid() && $this->authorization_is_stale($order, (string) $invoice_id)) {
                     return 'late';
+                }
+
+                if (!$order->is_paid() && !$this->payment_matches_order($order, (string) $invoice_id)) {
+                    $this->hold_unmatched_payment($order, (string) $invoice_id, true);
+
+                    return 'held';
                 }
 
                 if (!$order->is_paid()) {
@@ -3220,6 +3258,59 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 $this->log(sprintf('Unhandled GetPayIn status "%s" for order #%d (source: %s)', $normalized_status, $order->get_id(), $source), 'warning');
                 return 'unknown';
         }
+    }
+
+    /**
+     * Whether a payment is for the order as it is now: the invoice is the order's current one,
+     * and the order total and currency are those the checkout was sent for. An order whose
+     * checkout total was not recorded is checked by its invoice alone.
+     *
+     * @param WC_Order $order      Order instance.
+     * @param string   $invoice_id Invoice that reports the payment.
+     * @return bool
+     */
+    private function payment_matches_order($order, $invoice_id) {
+        if ((string) $order->get_meta(self::META_INVOICE_ID) !== $invoice_id) {
+            return false;
+        }
+
+        $sent_for = (string) $order->get_meta(self::META_CHECKOUT_TOTAL);
+
+        return $sent_for === '' || $sent_for === $this->order_total_signature($order);
+    }
+
+    /**
+     * Put an order on hold, with a note for the merchant, when a payment does not match it.
+     * The order is not completed. A held authorization gets its own note, which says the funds
+     * are held and not taken.
+     *
+     * @param WC_Order $order      Order instance.
+     * @param string   $invoice_id Invoice that reports the payment.
+     * @param bool     $authorized Whether the invoice reports an authorization, not a payment.
+     * @return void
+     */
+    public function hold_unmatched_payment($order, $invoice_id, $authorized = false) {
+        if ($authorized) {
+            $note = sprintf(
+                /* translators: %s: GetPayIn invoice ID */
+                __('Funds for invoice %s are held, not taken, and do not match the order\'s current total or invoice. Capture or release them in your GetPayIn dashboard.', 'paylink-woocommerce'),
+                $invoice_id
+            );
+        } else {
+            $note = sprintf(
+                /* translators: %s: GetPayIn invoice ID */
+                __('Payment received for invoice %s does not match the order\'s current total or invoice. Check it in your GetPayIn dashboard.', 'paylink-woocommerce'),
+                $invoice_id
+            );
+        }
+
+        if ($order->has_status('on-hold')) {
+            $order->add_order_note($note);
+        } else {
+            $order->update_status('on-hold', $note);
+        }
+
+        $this->log(sprintf('Payment for invoice %s does not match order #%d, so the order is on hold.', $invoice_id, $order->get_id()), 'warning');
     }
 
     /**
@@ -3866,7 +3957,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     /**
      * JSON-encode a payload for log output, redacting sensitive keys: the signatures and tokens,
      * and the values a return link or webhook carries outside its signature (`card_token`,
-     * `auth_code`, `state`), which the log must not hold in the clear.
+     * `auth_code`, `state`, and the card digits and expiry), which the log must not hold in the clear.
      *
      * @param array $payload Payload data.
      * @return string
@@ -3876,7 +3967,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
             return '';
         }
 
-        $sensitive = array('signature', 'signature_v2', 'signaturevalue', 'sign', 'token', 'hash_token', 'public_token', 'authorization', 'card_token', 'auth_code', 'state', 'return_state');
+        $sensitive = array('signature', 'signature_v2', 'signaturevalue', 'sign', 'token', 'hash_token', 'public_token', 'authorization', 'card_token', 'auth_code', 'state', 'return_state', 'card_last4', 'card_exp_month', 'card_exp_year');
         $copy      = array();
 
         foreach ($payload as $key => $value) {

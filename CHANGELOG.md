@@ -9,6 +9,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [1.3.0]
 
+### Breaking
+
+- **The webhook endpoint requires `signature_v2`.** A webhook that carries only the
+  version 1 `signature` is answered with HTTP 401 and changes nothing. Make sure your
+  GetPayIn account sends `signature_v2` with webhooks. Browser returns are unchanged.
+
 ### Added
 
 - **Signature version 2.** Every request the plugin sends (checkout, subscription
@@ -16,7 +22,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `signature_v2` next to `signature`, signed over trimmed values and named for the
   endpoint it is for. Every browser return and webhook that carries `signature_v2` is
   verified with it, covering the event name on a webhook, and is refused when it does
-  not verify. The old `signature` is checked only when `signature_v2` is absent.
+  not verify. A webhook needs `signature_v2`; the old `signature` is checked only on a
+  browser return that has no `signature_v2`.
 - **Your order number travels with every payment.** The checkout request now carries
   the WooCommerce order number as `external_reference`. A notification or return that
   carries a different reference than the order it was matched to is refused, and the
@@ -73,9 +80,29 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **New card and wallet tiles at checkout.** The Apple Pay, Google Pay, Visa and
   Mastercard logos beside the payment option and in the payment form are now the same
   tiles the GetPayIn hosted checkout shows.
+- **The health report shows whether each Hash Token is set.** The `test_hash` and
+  `live_hash` entries are `true` or `false`.
+- **Debug logs mask personal and card details.** With Debug Log on, requests mask a
+  customer's name, email, phone, address and city the same way answers do, and the card
+  last four digits and expiry month and year are masked in webhook and answer logs.
 
 ### Fixed
 
+- **A pending webhook only reopens a Pending or Failed order,** the same as an unpaid one.
+- **A held payment is explained.** An authorization that does not match the order is held
+  with a note that says the funds are held, not taken. A subscription activation for an
+  invoice other than the order's is held with a note. A shopper who returns after such a
+  payment sees "Your payment was received. The store will confirm your order."
+- **The checkout total is kept after a failed payment.** A later payment on that invoice
+  is held when the order total or currency changed.
+- **The first subscription charge is recorded once, on the parent order.** The charge
+  notification that follows the activation of a subscription no longer creates a renewal
+  order.
+- **A subscription checkout needs one subscription and a matching total.** The checkout
+  is refused, with a plain message and nothing sent, unless the order holds exactly one
+  subscription and the order total equals that subscription's total in the same currency.
+- **An unpaid webhook only reopens a Pending or Failed order.** An order in any other
+  status stays as it is.
 - **A customer update GetPayIn refuses leaves the order unlinked from that customer.**
   When the update of a linked customer is refused, the order is sent with the billing
   name and email instead of the customer id.
@@ -143,11 +170,17 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   reuses the first invoice. Depending on the integration, GetPayIn either refuses a
   key reused with a different request or returns the first invoice again, so a
   changed checkout needs its own key.
-- **A payment on an earlier GetPayIn invoice of the same order is still matched to
-  the order.** When an order's details change and it gets a new invoice, the plugin
-  keeps the earlier invoice ids too, so a shopper who pays in a checkout page that
-  was still open marks the order paid. An order note says which invoice replaced
-  which.
+- **A payment on an earlier GetPayIn invoice of the same order is matched to the
+  order.** When an order's details change and it gets a new invoice, the plugin keeps
+  the earlier invoice ids, so a payment on one of them finds the order. An order note
+  says which invoice replaced which. Only a payment on the newest invoice completes
+  the order (see the next item).
+- **An order is completed only for its current invoice and total.** Before an order is
+  paid or an authorization is recorded, the invoice must be the order's current one
+  and the order total and currency must still be those the checkout was sent for.
+  Otherwise the order is put On hold with a note ("Payment received for invoice X does
+  not match the order's current total or invoice. Check it in your GetPayIn
+  dashboard.") and is not completed.
 - **Payment notifications are matched to their order reliably on stores that use
   the legacy (post-based) order storage**, for one-off orders and subscriptions.
 - **A paid order stays paid** when a notification for an unpaid or pending
@@ -164,7 +197,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   characters such as a no-break space, a zero-width space, a byte order mark, the
   left-to-right and right-to-left marks and an ideographic space are removed from both ends
   before signing, so a name or address that carries one no longer fails verification.
-- **Stricter checks on payment notifications.** A notification that carries only the old
+- **Stricter checks on browser returns.** A return that carries only the old
   `signature` is accepted only when its result fields have the shape GetPayIn sends, and
   is trusted for the invoice and its status, not for any extra field.
 

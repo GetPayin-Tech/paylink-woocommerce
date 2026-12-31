@@ -813,14 +813,14 @@ class Paylink_Api {
      *
      * Secrets (signatures, tokens, the card token, the step-up page and its access token, the
      * auth code, the return state and the `state` of a return URL) keep only their first and
-     * last four characters. For an answer from GetPayIn the personal data
-     * of a customer (name, email, phone) is replaced as a whole.
+     * last four characters. The personal data of a customer (name, email, phone, address, city)
+     * and the card digits and expiry are replaced as a whole, in requests and in answers.
      *
      * @param array $payload  Payload.
      * @param bool  $personal Whether to hide the personal data of a customer too.
      * @return string
      */
-    private function redact_for_log($payload, $personal = false) {
+    private function redact_for_log($payload, $personal = true) {
         if (!is_array($payload)) {
             return '';
         }
@@ -839,7 +839,8 @@ class Paylink_Api {
      */
     private function redact_fields(array $payload, $personal) {
         $sensitive = array('signature', 'signature_v2', 'token', 'hash_token', 'public_token', 'authorization', 'card_token', 'access_token', 'step_up_url', 'authentication_transaction_id', 'auth_code', 'state', 'return_state');
-        $private   = array('first_name', 'last_name', 'email', 'phone');
+        $private   = array('first_name', 'last_name', 'email', 'phone', 'address', 'address_1', 'address_2', 'city', 'postcode', 'zip');
+        $card      = array('card_last4', 'card_exp_month', 'card_exp_year');
         $copy      = array();
 
         foreach ($payload as $key => $value) {
@@ -849,6 +850,8 @@ class Paylink_Api {
                 $copy[$key] = $this->redact_fields($value, $personal);
             } elseif (in_array($name, $sensitive, true) && is_string($value) && $value !== '') {
                 $copy[$key] = $this->mask_secret($value);
+            } elseif (in_array($name, $card, true) && is_scalar($value) && (string) $value !== '') {
+                $copy[$key] = '[redacted]';
             } elseif ($personal && in_array($name, $private, true) && is_scalar($value) && (string) $value !== '') {
                 $copy[$key] = '[redacted]';
             } elseif (is_string($value) && stripos($value, 'state=') !== false) {
