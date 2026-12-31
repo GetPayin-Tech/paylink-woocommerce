@@ -68,12 +68,15 @@ class SettingsPanelTest extends GatewayTestCase {
 
         $this->assertSame(array(), $warnings);
 
-        foreach (array('public_token', 'hash_token', 'live_public_token', 'live_hash_token') as $name) {
-            $this->assertMatchesRegularExpression('/name="woocommerce_paylink_' . $name . '"\s+value="saved-[a-z-]+"/', $html, $name);
-        }
+        $expected = array(
+            'public_token'      => 'saved-test-public',
+            'hash_token'        => 'saved-test-hash',
+            'live_public_token' => 'saved-live-public',
+            'live_hash_token'   => 'saved-live-hash',
+        );
 
-        foreach (array('saved-test-public', 'saved-test-hash', 'saved-live-public', 'saved-live-hash') as $value) {
-            $this->assertStringContainsString('value="' . $value . '"', $html);
+        foreach ($expected as $name => $value) {
+            $this->assertMatchesRegularExpression('/name="woocommerce_paylink_' . $name . '"\s+value="' . $value . '"/', $html, $name);
         }
     }
 }

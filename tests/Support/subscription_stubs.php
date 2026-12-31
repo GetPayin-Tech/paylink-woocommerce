@@ -43,6 +43,14 @@ class WC_Subscription {
     public function update_meta_data($key, $value) {
     }
 
+    public function get_meta($key) {
+        return '';
+    }
+
+    public function get_related_orders($type = 'ids', $order_type = '') {
+        return array();
+    }
+
     public function save() {
     }
 }
@@ -59,4 +67,15 @@ if (!function_exists('get_bloginfo')) {
     function get_bloginfo($show = '') {
         return 'Test Store';
     }
+}
+
+function wcs_create_renewal_order($subscription) {
+    if (!isset($GLOBALS['paylink_test']['renewals'])) {
+        $GLOBALS['paylink_test']['renewals'] = array();
+    }
+
+    $order = new WC_Order(900 + count($GLOBALS['paylink_test']['renewals']));
+    $GLOBALS['paylink_test']['renewals'][] = $order;
+
+    return $order;
 }

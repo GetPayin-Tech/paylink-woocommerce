@@ -21,6 +21,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
     const META_CHECKOUT_URL     = '_paylink_checkout_url';
     const META_CHECKOUT_EXPIRES = '_paylink_checkout_expires_at';
     const META_CHECKOUT_TOTAL   = '_paylink_checkout_total';
+    const META_HELD_INVOICE     = '_paylink_held_invoice_id';
     const META_MANDATE_ID       = '_paylink_mandate_id';
     const META_MANDATE_STATUS   = '_paylink_mandate_status';
     const META_EXTERNAL_REF     = '_paylink_external_reference';

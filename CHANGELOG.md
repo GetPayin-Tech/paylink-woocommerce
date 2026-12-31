@@ -93,8 +93,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   with a note that says the funds are held, not taken. A subscription activation for an
   invoice other than the order's is held with a note. A shopper who returns after such a
   payment sees "Your payment was received. The store will confirm your order."
-- **The checkout total is kept after a failed payment,** so a later payment on that invoice
-  for an order whose total grew is held.
+- **The checkout total is kept after a failed payment.** A later payment on that invoice
+  is held when the order total or currency changed.
+- **The first subscription charge is recorded once, on the parent order.** The charge
+  notification that follows the activation of a subscription no longer creates a renewal
+  order.
 - **A subscription checkout needs one subscription and a matching total.** The checkout
   is refused, with a plain message and nothing sent, unless the order holds exactly one
   subscription and the order total equals that subscription's total in the same currency.

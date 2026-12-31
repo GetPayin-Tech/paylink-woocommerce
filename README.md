@@ -160,7 +160,8 @@ link, `state`, and `refund_*` are not signed. The order and its status are read
 from the signed fields only (`invoice_id`, `invoice_status`), and only after the
 signature verifies. A webhook without a valid `signature_v2` is rejected (HTTP 401);
 with no Hash Token configured, the webhook handler returns 503. A webhook that reports
-an unpaid invoice moves an order to Pending only when the order is Pending or Failed.
+an unpaid or pending invoice (UNPAID, PENDING, INITIATED, IN_PROGRESS) moves an order to
+Pending only when the order is Pending or Failed.
 
 The customer-return handler is **fail-closed**: if the signature does not verify,
 or the return names another order, or its `state` is not the one issued for the

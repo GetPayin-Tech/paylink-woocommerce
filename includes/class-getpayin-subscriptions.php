@@ -335,6 +335,8 @@ class Paylink_Subscriptions {
 
         if ($parent instanceof WC_Order && !$parent->is_paid() && (string) $parent->get_meta(WC_Gateway_Paylink::META_INVOICE_ID) !== (string) $invoice_id) {
             $this->gateway()->hold_unmatched_payment($parent, (string) $invoice_id);
+            $parent->add_meta_data(WC_Gateway_Paylink::META_HELD_INVOICE, (string) $invoice_id, false);
+            $parent->save();
 
             return;
         }
@@ -351,6 +353,31 @@ class Paylink_Subscriptions {
     }
 
     /**
+     * Whether an invoice is the first charge of the subscription: the setup invoice stored on the
+     * parent order, or an invoice the parent order was put on hold for. The first charge is
+     * recorded on the parent order, not as a renewal.
+     *
+     * @param WC_Subscription $subscription Subscription.
+     * @param string          $invoice_id   Invoice id.
+     * @return bool
+     */
+    private function is_first_charge($subscription, $invoice_id) {
+        $parent = $subscription->get_parent();
+
+        if (!$parent instanceof WC_Order || (string) $invoice_id === '') {
+            return false;
+        }
+
+        $known = array((string) $parent->get_meta(WC_Gateway_Paylink::META_INVOICE_ID));
+
+        foreach ((array) $parent->get_meta(WC_Gateway_Paylink::META_HELD_INVOICE, false) as $meta) {
+            $known[] = is_object($meta) && isset($meta->value) ? (string) $meta->value : (string) $meta;
+        }
+
+        return in_array((string) $invoice_id, $known, true);
+    }
+
+    /**
      * Record a successful recurring charge as a completed renewal order, reusing any
      * pending renewal the scheduler pre-created and deduping on the GetPayIn invoice.
      *
@@ -358,6 +385,11 @@ class Paylink_Subscriptions {
      * @param string          $invoice_id   Renewal invoice id (new each cycle).
      */
     private function record_renewal($subscription, $invoice_id) {
+        if ($this->is_first_charge($subscription, $invoice_id)) {
+            $this->gateway()->log(sprintf('Invoice %s is the first charge of subscription #%d, so no renewal order is created.', $invoice_id, $subscription->get_id()));
+            return;
+        }
+
         if ($this->renewal_recorded($subscription, $invoice_id)) {
             $this->gateway()->log(sprintf('Renewal invoice %s already recorded for subscription #%d.', $invoice_id, $subscription->get_id()));
             return;
