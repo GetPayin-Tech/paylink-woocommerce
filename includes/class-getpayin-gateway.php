@@ -822,6 +822,11 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
         $field_live_pub  = $this->get_field_key('live_public_token');
         $field_live_hash = $this->get_field_key('live_hash_token');
 
+        $test_pub  = (string) $this->get_option('public_token');
+        $test_hash = (string) $this->get_option('hash_token');
+        $live_pub  = (string) $this->get_option('live_public_token');
+        $live_hash = (string) $this->get_option('live_hash_token');
+
         $test_filled = ($test_pub !== '' && $test_hash !== '');
         $live_filled = ($live_pub !== '' && $live_hash !== '');
 
