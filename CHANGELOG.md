@@ -22,7 +22,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `signature_v2` next to `signature`, signed over trimmed values and named for the
   endpoint it is for. Every browser return and webhook that carries `signature_v2` is
   verified with it, covering the event name on a webhook, and is refused when it does
-  not verify. The old `signature` is checked only when `signature_v2` is absent.
+  not verify. A webhook needs `signature_v2`; the old `signature` is checked only on a
+  browser return that has no `signature_v2`.
 - **Your order number travels with every payment.** The checkout request now carries
   the WooCommerce order number as `external_reference`. A notification or return that
   carries a different reference than the order it was matched to is refused, and the
@@ -79,14 +80,21 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **New card and wallet tiles at checkout.** The Apple Pay, Google Pay, Visa and
   Mastercard logos beside the payment option and in the payment form are now the same
   tiles the GetPayIn hosted checkout shows.
+- **The health report shows whether each Hash Token is set.** The `test_hash` and
+  `live_hash` entries are `true` or `false`.
+- **Debug logs mask personal and card details.** With Debug Log on, requests mask a
+  customer's name, email, phone, address and city the same way answers do, and the card
+  last four digits and expiry month and year are masked in webhook and answer logs.
 
 ### Fixed
 
-- **The health report shows only whether each Hash Token is set.** The `test_hash` and
-  `live_hash` entries are now `true` or `false`, with no characters of the token.
-- **Debug logs hide personal and card details.** With Debug Log on, requests mask a
-  customer's name, email, phone, address and city the same way answers do, and the card
-  last four digits and expiry month and year are masked in webhook and answer logs.
+- **A pending webhook only reopens a Pending or Failed order,** the same as an unpaid one.
+- **A held payment is explained.** An authorization that does not match the order is held
+  with a note that says the funds are held, not taken. A subscription activation for an
+  invoice other than the order's is held with a note. A shopper who returns after such a
+  payment sees "Your payment was received. The store will confirm your order."
+- **The checkout total is kept after a failed payment,** so a later payment on that invoice
+  for an order whose total grew is held.
 - **A subscription checkout needs one subscription and a matching total.** The checkout
   is refused, with a plain message and nothing sent, unless the order holds exactly one
   subscription and the order total equals that subscription's total in the same currency.
@@ -186,7 +194,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   characters such as a no-break space, a zero-width space, a byte order mark, the
   left-to-right and right-to-left marks and an ideographic space are removed from both ends
   before signing, so a name or address that carries one no longer fails verification.
-- **Stricter checks on payment notifications.** A notification that carries only the old
+- **Stricter checks on browser returns.** A return that carries only the old
   `signature` is accepted only when its result fields have the shape GetPayIn sends, and
   is trusted for the invoice and its status, not for any extra field.
 

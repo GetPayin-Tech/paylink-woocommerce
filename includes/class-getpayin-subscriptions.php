@@ -179,8 +179,7 @@ class Paylink_Subscriptions {
 
     /**
      * Handle a verified `subscription.*` webhook. The event is read from the normalized view,
-     * where it is set only when `signature_v2` verified it: a webhook that only the old
-     * `signature` vouches for names no event, so nothing is done for it here. A message that carries a mandate id but names
+     * where it is set only when `signature_v2` verified it. A message that carries a mandate id but names
      * no subscription (an installment plan opened at checkout, with its `installment.*` and
      * `invoice.*` events) is left to the order flow, which finds the order by its invoice.
      *
@@ -333,6 +332,12 @@ class Paylink_Subscriptions {
      */
     private function activate_subscription($subscription, $invoice_id) {
         $parent = $subscription->get_parent();
+
+        if ($parent instanceof WC_Order && !$parent->is_paid() && (string) $parent->get_meta(WC_Gateway_Paylink::META_INVOICE_ID) !== (string) $invoice_id) {
+            $this->gateway()->hold_unmatched_payment($parent, (string) $invoice_id);
+
+            return;
+        }
 
         if ($parent instanceof WC_Order && !$parent->is_paid()) {
             $parent->update_meta_data(WC_Gateway_Paylink::META_INVOICE_ID, $invoice_id);

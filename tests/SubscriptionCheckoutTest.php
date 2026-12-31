@@ -79,4 +79,72 @@ class SubscriptionCheckoutTest extends GatewayTestCase {
         $this->assertSame('failure', $result['result']);
         $this->assertSame(array(), $GLOBALS['paylink_test']['http']);
     }
+
+    /**
+     * Run the activation of a subscription whose parent order holds invoice 501.
+     *
+     * @param string $invoice_id Invoice of the activation event.
+     * @return array The parent order and the subscription.
+     */
+    private function activate($invoice_id) {
+        $parent = new WC_Order(10);
+        $parent->update_meta_data(WC_Gateway_Paylink::META_INVOICE_ID, '501');
+        $subscription = new Paylink_Test_Parented_Subscription($parent);
+
+        $layer = (new ReflectionClass('Paylink_Subscriptions'))->newInstanceWithoutConstructor();
+        $prop  = new ReflectionProperty('Paylink_Subscriptions', 'gateway');
+        $prop->setAccessible(true);
+        $prop->setValue($layer, $this->gateway());
+
+        $method = new ReflectionMethod($layer, 'activate_subscription');
+        $method->setAccessible(true);
+        $method->invoke($layer, $subscription, $invoice_id);
+
+        return array($parent, $subscription);
+    }
+
+    /**
+     * An activation for the parent order's own invoice completes the order and activates the subscription.
+     */
+    public function test_an_activation_for_the_order_invoice_completes_the_order() {
+        list($parent, $subscription) = $this->activate('501');
+
+        $this->assertSame('processing', $parent->get_status());
+        $this->assertSame('active', $subscription->status);
+    }
+
+    /**
+     * An activation for another invoice holds the parent order with a note and does not complete it.
+     */
+    public function test_an_activation_for_another_invoice_holds_the_order() {
+        list($parent, $subscription) = $this->activate('999');
+
+        $this->assertSame('on-hold', $parent->get_status());
+        $this->assertTrue($parent->has_note('Payment received for invoice 999 does not match the order\'s current total or invoice. Check it in your GetPayIn dashboard.'));
+        $this->assertSame('pending', $subscription->status);
+    }
+}
+
+/**
+ * Subscription with a parent order and a status.
+ */
+class Paylink_Test_Parented_Subscription extends WC_Subscription {
+    public $status = 'pending';
+    public $parent;
+
+    public function __construct($parent) {
+        $this->parent = $parent;
+    }
+
+    public function get_parent() {
+        return $this->parent;
+    }
+
+    public function has_status($status) {
+        return in_array($this->status, (array) $status, true);
+    }
+
+    public function update_status($status, $note = '') {
+        $this->status = $status;
+    }
 }

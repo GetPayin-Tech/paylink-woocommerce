@@ -155,7 +155,7 @@ checkouts `mandate_id`, `external_reference`, `subscription_status`. Version 1 i
 checked only on a browser return that has no `signature_v2`. A webhook that carries only
 `signature` is answered HTTP 401 and changes nothing.
 
-`event`, `event_triggered_at`, `timezone`, `auth_code`, `card_token` on a return
+Version 1 does not sign `event`. `event_triggered_at`, `timezone`, `auth_code`, `card_token` on a return
 link, `state`, and `refund_*` are not signed. The order and its status are read
 from the signed fields only (`invoice_id`, `invoice_status`), and only after the
 signature verifies. A webhook without a valid `signature_v2` is rejected (HTTP 401);

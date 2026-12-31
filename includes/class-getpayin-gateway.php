@@ -2832,6 +2832,11 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 $this->redirect_after_return($order, false, true);
                 return;
 
+            case 'held':
+                wc_add_notice(__('Your payment was received. The store will confirm your order.', 'paylink-woocommerce'), 'notice');
+                $this->redirect_after_return($order, true);
+                return;
+
             case 'late':
                 wc_add_notice(__('This order was cancelled before your payment arrived, so it was not applied. If you were charged, the store will look into it.', 'paylink-woocommerce'), 'notice');
                 $this->redirect_after_return($order, false);
@@ -3019,7 +3024,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
      * @param string   $status     Status string from GetPayIn.
      * @param string   $source     Notification source (webhook|redirect).
      * @param string   $invoice_id Invoice identifier from GetPayIn.
-     * @return string Normalized result (success|authorized|failed|late|pending|installment|retry|refunded|unknown). `late` is an authorization that came after the order was cancelled or its invoice released.
+     * @return string Normalized result (success|authorized|failed|late|pending|installment|retry|refunded|held|unknown). `held` is a payment that does not match the order, which is put on hold. `late` is an authorization that came after the order was cancelled or its invoice released.
      */
     private function update_order_status_from_gateway($order, $status, $source, $invoice_id = '') {
         if (!$order instanceof WC_Order) {
@@ -3038,7 +3043,7 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 if (!$order->is_paid() && !$this->payment_matches_order($order, (string) $invoice_id)) {
                     $this->hold_unmatched_payment($order, (string) $invoice_id);
 
-                    return 'unknown';
+                    return 'held';
                 }
 
                 if (!$order->is_paid()) {
@@ -3074,7 +3079,6 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 if (!$order->is_paid()) {
                     $order->delete_meta_data(self::META_CHECKOUT_URL);
                     $order->delete_meta_data(self::META_CHECKOUT_EXPIRES);
-                    $order->delete_meta_data(self::META_CHECKOUT_TOTAL);
                     $order->update_status('failed', sprintf(
                         /* translators: %s: notification context */
                         __('Payment failed via GetPayIn (%s).', 'paylink-woocommerce'),
@@ -3170,6 +3174,12 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                     return 'authorized';
                 }
 
+                if ($source === 'webhook' && !$order->has_status(array('pending', 'failed'))) {
+                    $this->log(sprintf('Ignored pending status for order #%d, which is %s (source: %s)', $order->get_id(), $order->get_status(), $source));
+
+                    return 'pending';
+                }
+
                 $order->update_status('pending', sprintf(
                     /* translators: %s: notification context */
                     __('Payment pending via GetPayIn (%s).', 'paylink-woocommerce'),
@@ -3184,9 +3194,9 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
                 }
 
                 if (!$order->is_paid() && !$this->payment_matches_order($order, (string) $invoice_id)) {
-                    $this->hold_unmatched_payment($order, (string) $invoice_id);
+                    $this->hold_unmatched_payment($order, (string) $invoice_id, true);
 
-                    return 'unknown';
+                    return 'held';
                 }
 
                 if (!$order->is_paid()) {
@@ -3270,18 +3280,28 @@ class WC_Gateway_Paylink extends WC_Payment_Gateway {
 
     /**
      * Put an order on hold, with a note for the merchant, when a payment does not match it.
-     * The order is not completed.
+     * The order is not completed. A held authorization gets its own note, which says the funds
+     * are held and not taken.
      *
      * @param WC_Order $order      Order instance.
      * @param string   $invoice_id Invoice that reports the payment.
+     * @param bool     $authorized Whether the invoice reports an authorization, not a payment.
      * @return void
      */
-    private function hold_unmatched_payment($order, $invoice_id) {
-        $note = sprintf(
-            /* translators: %s: GetPayIn invoice ID */
-            __('Payment received for invoice %s does not match the order\'s current total or invoice. Check it in your GetPayIn dashboard.', 'paylink-woocommerce'),
-            $invoice_id
-        );
+    public function hold_unmatched_payment($order, $invoice_id, $authorized = false) {
+        if ($authorized) {
+            $note = sprintf(
+                /* translators: %s: GetPayIn invoice ID */
+                __('Funds for invoice %s are held, not taken, and do not match the order\'s current total or invoice. Capture or release them in your GetPayIn dashboard.', 'paylink-woocommerce'),
+                $invoice_id
+            );
+        } else {
+            $note = sprintf(
+                /* translators: %s: GetPayIn invoice ID */
+                __('Payment received for invoice %s does not match the order\'s current total or invoice. Check it in your GetPayIn dashboard.', 'paylink-woocommerce'),
+                $invoice_id
+            );
+        }
 
         if ($order->has_status('on-hold')) {
             $order->add_order_note($note);
